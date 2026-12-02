@@ -2,6 +2,10 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.3] - 2026-12-02
+
+- Fixed DingTalk progress cards showing an old elapsed time or a partial stage result alongside newer tool activity. The open chat now shows the complete update when a reply preview becomes a milestone or the card resumes after a wait.
+
 ## [0.7.2] - 2026-12-02
 
 - When Codex finishes a turn and the live completion event is missed, the Gateway can recover the confirmed final reply for that turn and update the original task card. The completed card drops its stop control.
