@@ -620,6 +620,8 @@ export interface CodexBackendControls {
 
 export type CodexMetadataObservation = { includeTurns: false; timeoutMs: number; purpose?: "status" };
 export interface CodexAppServerBackend extends CodexBackendAdapter, Partial<CodexNativeQueue> {
+  /** Deliver independently observed completion evidence to an existing local waiter. No RPC or new subscription. */
+  reconcilePendingAnswer?(snapshot: CodexThreadSnapshot): void;
   readTurnActivities?(threadId: string, turnId: string): Promise<import("./public-item.js").CodexPublicActivity[]>;
   interruptTurn?(threadId: string, turnId: string, assertCurrent?: CodexWriteGuard): Promise<void>;
   listSkills?(cwd: string): Promise<CodexSkillOption[]>;

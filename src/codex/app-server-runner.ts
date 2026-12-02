@@ -12,7 +12,7 @@ import fs from "node:fs/promises";
 import readline from "node:readline";
 import { rolloutIdentity } from "./rollout-identity.js";
 import { isInternalUserMessage } from "./public-user-message.js";
-import { readNativeTurnLifecycle, observeOwnerTurn, readNativeThreadProvenance } from "./native-turn-lifecycle.js";
+import { confirmedIdleAnswer, readNativeTurnLifecycle, observeOwnerTurn, readNativeThreadProvenance } from "./native-turn-lifecycle.js";
 import { communicationError, isCodexCommunicationFailure, CodexCommunicationError } from "./communication-error.js";
 import { parseUserInputRequest } from "./user-input.js";
 import { automaticApprovalProgress } from "./approval-progress.js";
@@ -78,6 +78,7 @@ import {
   type CodexThreadListInput,
   type CodexThreadPersistence,
   type CodexThreadRuntimeStatus,
+  type CodexThreadSnapshot,
   type CodexThreadState,
   type CodexThreadCreateInput,
   type CodexTurnStatus,
@@ -1031,7 +1032,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     }
   }
 
-  async readThreadSnapshot(threadId: string): Promise<import("./backend.js").CodexThreadSnapshot> {
+  async readThreadSnapshot(threadId: string): Promise<CodexThreadSnapshot> {
     // Keep observation reads on one connection and bound their payload.
     // A five-second follow tick must not reload an entire long-lived history.
     this.operationLeases++;
@@ -1074,7 +1075,6 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       // reconstruction alone can briefly label its new running turn interrupted;
       // recheck the owner after history before treating any turn as terminal.
       state = await this.inspectThread(threadId, { includeTurns: false, timeoutMs });
-      this.reconcileObservedTerminal(threadId, state, turns.find(turn => turn.id === activeAtRead), activeAtRead);
       const newerActive = this.activeTurns.get(threadId);
       if (newerActive && newerActive !== activeAtRead) {
         state.runtimeStatus = "active";
@@ -1087,19 +1087,33 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       const active = turns.find(turn => turn.id === activeId && turn.status === "inProgress");
       const recovery = state.runtimeStatus === "active" && active
         ? this.turnRecoveries.get(turnKey(threadId, active.id)) ?? codexTurnRecovery(threadId, active) : undefined;
-      return { state: { ...state, lastTurnFailure: failure, recovery,
+      const snapshot: CodexThreadSnapshot = { state: { ...state, lastTurnFailure: failure, recovery,
         ...(state.runtimeStatus === "active" && active ? { activeTurnId: active.id } : {}) }, turns: turns.map((turn) => ({
         id: turn.id, status: turn.status, ...(unixTimestampToIso(turn.startedAt) ? { startedAt: unixTimestampToIso(turn.startedAt) } : {}),
         messages: parseThreadHistory({ turns: [turn] })
       })) };
+      this.reconcileObservedTerminal(snapshot, turns.find(turn => turn.id === activeAtRead), activeAtRead);
+      return snapshot;
     } finally {
       this.operationLeases--;
       await this.recyclePrivateTransportIfIdle();
     }
   }
 
-  private reconcileObservedTerminal(threadId: string, state: CodexThreadState,
+  reconcilePendingAnswer(snapshot: CodexThreadSnapshot): void {
+    const { threadId } = snapshot.state;
+    const turnId = this.activeTurns.get(threadId);
+    if (!turnId || !this.turnWaiters.has(turnKey(threadId, turnId))) return;
+    const answer = confirmedIdleAnswer(snapshot, threadId, turnId);
+    if (answer === undefined) return;
+    // Use the normal lifecycle handler to release this exact waiter and its
+    // interaction handlers. Snapshot text supersedes a partially streamed answer.
+    this.acceptObservedTerminal(threadId, { id: turnId, status: "completed" }, answer);
+  }
+
+  private reconcileObservedTerminal(snapshot: CodexThreadSnapshot,
     turn: Record<string, unknown> | undefined, activeAtRead: string | undefined): void {
+    const state = snapshot.state, threadId = state.threadId;
     // A loaded, inactive owner plus the exact accepted terminal receipt can
     // repair a missed notification. notLoaded/history, a different turn, or a
     // start received during these reads cannot certify this run's ending.
@@ -1109,8 +1123,15 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       || !["idle", "systemError"].includes(state.runtimeStatus) || turn?.id !== activeAtRead
       || turn.itemsView === "notLoaded" || !Array.isArray(turn.items)
       || typeof turn.status !== "string" || !["completed", "failed", "interrupted"].includes(turn.status)) return;
-    const params = {threadId, turn};
-    this.handleNotification("turn/completed", params, JSON.stringify({method:"turn/completed", params, source:"owner-snapshot"}));
+    const answer = turn.status === "completed" ? confirmedIdleAnswer(snapshot, threadId, activeAtRead) : undefined;
+    if (turn.status === "completed" && !answer) return;
+    this.acceptObservedTerminal(threadId, turn, answer);
+  }
+
+  private acceptObservedTerminal(threadId: string, turn: Record<string, unknown>, answer?: string): void {
+    if (answer) this.turnTexts.set(turnKey(threadId, String(turn.id)), { text: answer });
+    const params = { threadId, turn };
+    this.handleNotification("turn/completed", params, JSON.stringify({ method: "turn/completed", params, source: "owner-snapshot" }));
   }
 
   async recoverSystemError(input: CodexSystemRecoveryInput): Promise<CodexSystemRecoveryResult> {

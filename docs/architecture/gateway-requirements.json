@@ -10510,6 +10510,14 @@
           "status": "verified",
           "tests": [
             {
+              "file": "test/thread-event-hub.test.ts",
+              "name": "an idle owner recovers the exact managed answer on its original card before the live callback"
+            },
+            {
+              "file": "test/shared-app-server-integration.test.ts",
+              "name": "isolated history repairs a lost writer completion with the full native final and one input"
+            },
+            {
               "file": "test/gap-management-browser.test.ts",
               "name": "DEL-01.3: Web and IM show a completed native turn with pending delivery separately from channel acknowledgement, never device acceptance"
             },

@@ -17,6 +17,42 @@ import { defaultConfig } from "../src/state/config.js";
 
 const native = { skip: !process.env.CODEX_NATIVE_QUEUE_TEST_BIN, timeout: 30000 };
 
+test("isolated history repairs a lost writer completion with the full native final and one input", native, async t => {
+  const release = Promise.withResolvers<void>();
+  const answer = "竞品语法比较\n" + "保留完整答复。".repeat(200) + "最后一行。";
+  const f = await sharedNativeCore(t, async () => { await release.promise; return message(answer); });
+  const writer = f.runner(), reader = f.runner({ historyOnly: true });
+  const gateway = new CodexAppServerGateway({ appServerBackend: writer, historyConnectionFactory: () => reader });
+  t.after(() => gateway.close());
+  const dropped = Promise.withResolvers<string>();
+  // Drop the actual wire notification before dispatch. Source data, snapshot,
+  // native acknowledgement and completion handling all use the real protocol.
+  const receive = writer.handleMessage.bind(writer);
+  writer.handleMessage = (raw: string) => {
+    const { method } = JSON.parse(raw);
+    if (method === "turn/completed") { dropped.resolve(raw); return; }
+    if (method !== "item/completed" && method !== "item/agentMessage/delta") receive(raw);
+  };
+  const accepted = Promise.withResolvers<{ threadId: string; turnId: string }>();
+  const run = gateway.run({ cwd: f.root, prompt: "compare syntaxes", clientUserMessageId: "single-input",
+    onTurnStarted: event => { accepted.resolve(event); } });
+  void run.catch(() => {}); // Cleanup can close an unresolved writer if this regression fails.
+  const { threadId, turnId } = await accepted.promise;
+  try { assert.equal((await gateway.readThreadSnapshot(threadId)).state.activeTurnId, turnId); }
+  finally { release.resolve(); }
+  const lateNotification = await dropped.promise;
+  const snapshot = await gateway.readThreadSnapshot(threadId);
+  assert.equal(snapshot.turns.find(turn => turn.id === turnId)?.status, "completed");
+  const result = await Promise.race([run, new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(Error("writer still waiting for the completed turn")), 2000); timer.unref();
+  })]);
+  assert.equal(result.text, answer); assert.equal(result.turnId, turnId);
+  receive(lateNotification);
+  assert.notEqual((await gateway.readThreadSnapshot(threadId)).state.runtimeStatus, "active");
+  assert.equal((await gateway.getHistory(threadId)).filter(item => item.clientUserMessageId === "single-input").length, 1);
+  assert.equal(f.calls.length, 1);
+});
+
 test("CAT-03.3: real IM creation persists the native thread before model completion and keeps the native title free of channel instructions", native, async t => {
   const release = Promise.withResolvers<void>(); t.after(() => release.resolve());
   const f = await sharedNativeCore(t, async () => { await release.promise; return message("done"); });

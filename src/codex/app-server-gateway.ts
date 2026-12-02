@@ -212,8 +212,15 @@ export class CodexAppServerGateway implements CodexBridgeBackend {
     });
   }
   readThreadSnapshot(threadId: string, hostId = "local") {
-    return this.once(["snapshot", hostId, threadId], () => this.historyReader
-      ? this.historyReader.snapshot(threadId, hostId, Math.min(this.options.timeoutMs ?? 15000, 15000)) : this.appServerFor(hostId).readThreadSnapshot(threadId));
+    return this.once(["snapshot", hostId, threadId], async () => {
+      if (!this.historyReader) return this.appServerFor(hostId).readThreadSnapshot(threadId);
+      // The read connection and the waiting execution connection may be separate
+      // clients of the same daemon. Never create a writer just to observe history.
+      const writer = hostId === "local" ? this.appServer : this.remoteAppServers.get(hostId);
+      const snapshot = await this.historyReader.snapshot(threadId, hostId, Math.min(this.options.timeoutMs ?? 15000, 15000));
+      if (!this.closed) writer?.reconcilePendingAnswer?.(snapshot);
+      return snapshot;
+    });
   }
   getHistory(threadId: string, hostId = "local") { return this.historyReader ? this.historyReader.history(threadId, hostId, this.options.timeoutMs ?? 60000) : this.appServerFor(hostId).getHistory(threadId); }
   getHistoryPage(threadId: string, input?: CodexHistoryPageInput, hostId = "local") { return this.historyReader ? this.historyReader.page(threadId, input, hostId, Math.min(this.options.timeoutMs ?? 15000, 15000)) : this.appServerFor(hostId).getHistoryPage(threadId, input); }

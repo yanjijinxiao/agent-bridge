@@ -66,6 +66,16 @@ export async function readNativeThreadProvenance(filePath: string, threadId: str
   } catch { return; } finally { await file.close(); }
 }
 
+/** A live submission already has a completion path. Only an idle owner with
+ * the exact completed turn and its public answer can replace a lost callback. */
+export function confirmedIdleAnswer(snapshot: CodexThreadSnapshot, threadId: string, turnId: string): string | undefined {
+  const { state } = snapshot;
+  if (state.threadId !== threadId || state.runtimeStatus !== "idle" || state.activeTurnId || state.pendingTurnWithoutId
+    || snapshot.turns.some(turn => turn.status === "inProgress")) return;
+  const observed = observeOwnerTurn(snapshot, threadId, turnId);
+  return observed.status === "completed" && observed.text?.trim() ? observed.text : undefined;
+}
+
 export function observeOwnerTurn(snapshot: CodexThreadSnapshot, threadId: string, turnId: string): CodexTurnObservation {
   if (snapshot.state.threadId !== threadId) throw new Error("Native turn observation identity mismatch");
   if (snapshot.state.persistence !== "active" || !["active", "idle"].includes(snapshot.state.runtimeStatus)) return unknown();

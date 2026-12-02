@@ -428,6 +428,50 @@ test("recovers a managed turn that completed offline before the first snapshot",
   await restarted.stop();
 });
 
+test("an idle owner recovers the exact managed answer on its original card before the live callback", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-managed-idle-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const finals: string[] = [], effects: string[] = [];
+  let cards = 0, authorized = true, receiptScanFailed = false;
+  const sub: ThreadSubscription = { key: "binding", hostId: "remote", threadId: "thread", recipientId: "chat", managed: true,
+    client: { resumableTextStream: true, async sendText() { throw Error("expected original card"); },
+      async startTextStream() { cards++; return { messageId: "original" }; },
+      async updateTextStream(frame) { assert.equal(frame.messageId, "original"); if (frame.finalize) finals.push(frame.text); } } };
+  const snapshot: CodexThreadSnapshot = { state: { threadId: "thread", persistence: "active", runtimeStatus: "idle", activeFlags: [] },
+    turns: [{ id: "previous", status: "completed", messages: [{ role: "assistant", id: "p", text: "previous answer" }] }] };
+  const hub = new ThreadEventHub({ filePath: path.join(root, "follow.json"), subscriptions: () => [sub],
+    backend: () => ({ async readThreadSnapshot() { return structuredClone(snapshot); } }),
+    onInputObservation: async () => { if (receiptScanFailed) throw Error("historical receipt unavailable"); },
+    resultReady: () => authorized,
+    applyResult: async (_sub, _turn, text) => { effects.push(text); return undefined; } });
+  t.after(() => hub.stop());
+  await hub.managedStream(sub).progress("正在查询");
+  await hub.managedTurnStarted(sub, "accepted");
+  await hub.synchronize(sub.key);
+  const turn: CodexThreadSnapshot["turns"][number] = { id: "accepted", status: "completed",
+    messages: [{ id: "progress", role: "assistant", kind: "progress", text: "阶段成果" }] };
+  snapshot.turns.push(turn);
+  receiptScanFailed = true;
+  await hub.synchronize(sub.key);
+  turn.messages.push({ id: "final", role: "assistant", text: "完整的最终答复" });
+  snapshot.state.runtimeStatus = "notLoaded"; await hub.synchronize(sub.key);
+  snapshot.state.runtimeStatus = "active"; snapshot.state.activeTurnId = turn.id; await hub.synchronize(sub.key);
+  assert.deepEqual(finals, []); assert.deepEqual(effects, []);
+  snapshot.state.runtimeStatus = "idle"; delete snapshot.state.activeTurnId;
+  snapshot.state.pendingTurnWithoutId = true; await hub.synchronize(sub.key);
+  delete snapshot.state.pendingTurnWithoutId;
+  authorized = false; await hub.synchronize(sub.key);
+  receiptScanFailed = false; await hub.synchronize(sub.key);
+  assert.deepEqual(finals, []); assert.deepEqual(effects, []);
+  authorized = true;
+  await hub.synchronize(sub.key);
+  assert.deepEqual(finals, ["完整的最终答复"]);
+  assert.equal(await hub.managedCompletion(sub, "accepted", "完整的最终答复"), true);
+  await hub.synchronize(sub.key);
+  assert.deepEqual(effects, finals); assert.equal(cards, 1);
+  assert.equal(hub.status(sub.key).resultDelivery?.lastDeliveredTurnId, "accepted");
+});
+
 test("notLoaded snapshots never finalize a Desktop-owned turn and late progress cannot reopen it", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-not-loaded-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

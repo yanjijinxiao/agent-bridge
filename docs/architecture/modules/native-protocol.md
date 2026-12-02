@@ -65,3 +65,7 @@ NATIVE-02.7历史缺陷已修复：原生queue/add/start没有独立application 
 本项目 nativeAdapter 契约在 runtime/versions.ts 登记。initialize.clientInfo.version 来自当前制品产品版本；原生返回的 userAgent 单独写入 native.connected，不能当作 Connector 构建号。request 日志只写方法、请求/连接 ID、hostId、耗时和安全错误类别，继承上层 Peer 请求上下文；不序列化原始参数、结果、审批内容或 provider 文本。
 
 日志不改变发送、超时、接收和异常传播。重新建立原生连接使用新 nativeConnectionId；旧原生任务仍由其原生执行器持有。VER-01.8 验证并发上下文不混用，VER-01.12 验证日志输出失败不改变返回结果。
+
+### 执行连接漏收完成通知
+
+同一 App Server 的历史读取和执行可以使用不同连接。历史连接核对原生运行状态和轮次列表后，`CodexAppServerGateway.readThreadSnapshot` 把快照交还同主机已有的执行连接。执行连接按会话、轮次和正在等待的请求核对答复，沿正常完成流程释放等待。共享同一连接的部署也使用 `confirmedIdleAnswer` 核对成功答复。这个步骤只消费已有快照，重读、创建轮次和中断均不在该接口内。

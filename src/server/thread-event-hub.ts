@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { CodexBridgeBackend, CodexThreadSnapshot, CodexThreadState } from "../codex/backend.js";
 import { codexFailureSummary } from "../codex/turn-failure.js";
 import { codexRecoverySummary } from "../codex/turn-recovery.js";
+import { confirmedIdleAnswer } from "../codex/native-turn-lifecycle.js";
 import type { ChannelTextClient } from "../channels/types.js";
 import type { ChannelStreamCheckpoint } from "../channels/progress.js";
 import { completedCardForMentions } from "../channels/completion-mentions.js";
@@ -686,6 +687,14 @@ export class ThreadEventHub {
     if (snapshot.state.activeTurnId && this.options.holdsCapacityStart?.({ hostId: sub.hostId,
       threadId: sub.threadId, turnId: snapshot.state.activeTurnId })) return;
     state.observedAt = new Date().toISOString();
+    // A Connector can still be awaiting its live RPC after the owner has
+    // persisted the answer. Close only the exact accepted presentation using
+    // its normal delivery journal, even when the original callback arrives later.
+    const managedAnswer = sub.managed && state.turnId && state.checkpointTurnId === state.turnId
+      && !state.completed.includes(state.turnId) ? confirmedIdleAnswer(snapshot, sub.threadId, state.turnId) : undefined;
+    if (managedAnswer && state.turnId && resultsReady) {
+      this.retainTerminalSource(state, state.turnId, managedAnswer, "completed");
+    }
     if (!resultsReady) {
       // Incomplete historical receipts do not erase the loaded owner's exact
       // terminal fact. Keep effects gated by per-result authority, while ending
@@ -693,8 +702,9 @@ export class ThreadEventHub {
       // later authorized delivery. No history cursor or input is advanced here.
       const terminal = snapshot.state.persistence === "active" && ["active", "idle"].includes(snapshot.state.runtimeStatus)
         ? snapshot.turns.find(turn => turn.id === state.turnId && turn.status !== "inProgress") : undefined;
-      if (terminal && terminal.status !== "inProgress" && !state.completed.includes(terminal.id)) {
-        const text = terminal.messages.filter(message => message.role === "assistant" && message.kind !== "progress")
+      if (terminal && terminal.status !== "inProgress" && !state.completed.includes(terminal.id)
+        && (!sub.managed || terminal.status !== "completed" || managedAnswer)) {
+        const text = managedAnswer || terminal.messages.filter(message => message.role === "assistant" && message.kind !== "progress")
           .map(message => message.text).join("\n\n") || (terminal.status === "completed" ? "任务已完成。" : "任务已停止或执行失败。");
         this.retainTerminalSource(state, terminal.id, text, terminal.status);
         if (this.options.resultReady?.(sub, terminal.id, state.terminalPending?.sourceText ?? text)) {
@@ -767,8 +777,12 @@ export class ThreadEventHub {
     this.retryPreviousTerminals(sub, force);
     if (!this.isLive(sub)) return;
     if (state.terminalPending) {
-      await this.finish(sub, state.terminalPending.turnId, state.terminalPending.sourceText ?? state.terminalPending.text, false,
-        { recoverBootstrap: force, confirmUncertainDelivery: options.confirmUncertainDelivery, outcome: state.terminalPending.outcome });
+      const pending = state.terminalPending;
+      const text = pending.sourceText ?? pending.text;
+      if (sub.managed && pending.sourceText !== undefined && this.options.resultReady?.(sub, pending.turnId, text) === false)
+        await this.stream(sub).setActivity("waiting-result");
+      else await this.finish(sub, pending.turnId, text, false,
+        { recoverBootstrap: force, confirmUncertainDelivery: options.confirmUncertainDelivery, outcome: pending.outcome });
     }
     const { turns } = snapshot;
     // An exact recovered Gateway receipt is a pending result obligation, not
