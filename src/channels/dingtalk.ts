@@ -815,7 +815,6 @@ type DingTalkHttpsAICardClientOptions = {
  */
 export class DingTalkHttpsAICardClient implements DingTalkAICardClient {
   private readonly updateChains = new Map<string, Promise<void>>();
-  private readonly inputingCards = new Set<string>();
   private readonly progressSnapshots = new Map<string, Record<string, string>>();
   private readonly progressControlFrames = new Map<string, string>();
   private readonly cardLifecycles = new Map<string, { id: string; owned: boolean }>();
@@ -866,15 +865,12 @@ export class DingTalkHttpsAICardClient implements DingTalkAICardClient {
       input.onStage?.("delivery-pending");
       await this.deliver(input);
       input.onStage?.("delivered");
-      this.inputingCards.delete(input.outTrackId);
       this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
       // Creation populates the static body. The first update must still send
       // the independent footer through streaming: ordinary data is not rendered
       // by that template component (even when message readback includes it).
       if (input.progressLayout && initial.flowStatus === "2") {
-        const snapshot = initial;
-        this.inputingCards.add(input.outTrackId);
-        this.progressSnapshots.set(input.outTrackId, snapshot);
+        this.progressSnapshots.set(input.outTrackId, initial);
       }
     } catch (error) {
       this.cardLifecycles.delete(input.outTrackId);
@@ -925,29 +921,22 @@ export class DingTalkHttpsAICardClient implements DingTalkAICardClient {
     if (input.presentation === "static") {
       if (!input.finalize) throw new Error("Static DingTalk card cannot represent active work");
       await this.updateCardState(lifecycleId, input, content, "3", true);
-      this.inputingCards.delete(input.outTrackId); this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId); return;
+      this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId); return;
     }
-    const firstUpdate = !this.inputingCards.has(input.outTrackId);
     if (!input.finalize && !nativeDingTalkLoading(input)) {
       // Select the static body without finalizing the logical task or its
       // stream. A later running frame reselects input mode on this SAME card.
       await this.updateCardState(lifecycleId, input, content, "3", true);
-      this.inputingCards.delete(input.outTrackId);
       this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
       return;
     }
     // Each component has its own owner. A growing progress document must not
     // rewrite/remount unchanged code widgets or layout metadata (DEL-09.6).
-    if (!input.finalize) {
-      const snapshot = layout ? dingTalkProgressCardData(input.contentKey, content) : dingTalkCardInputModeParamMap(input.contentKey, footer);
-      const patch = changedDingTalkCardFields(snapshot, firstUpdate ? undefined : this.progressSnapshots.get(input.outTrackId));
-      if (Object.keys(patch).length) {
-        await this.updateCardState(lifecycleId, input, content, "2", true, patch);
-        this.progressSnapshots.set(input.outTrackId, snapshot);
-      }
-    }
-    this.inputingCards.add(input.outTrackId);
+    const afterFooter = !input.finalize && await writeActiveDingTalkCardState(input, content, footer,
+      this.progressSnapshots, this.progressControlFrames.get(input.outTrackId),
+      (flowStatus, patch) => this.updateCardState(lifecycleId, input, content, flowStatus, true, patch));
     if (layout && this.progressControlFrames.get(input.outTrackId) === layout.footer) return;
+    if (layout) this.progressControlFrames.delete(input.outTrackId);
     const streamBody = dingTalkCardStreamingUpdateBody({
       outTrackId: input.outTrackId,
       contentKey: input.contentKey,
@@ -962,13 +951,13 @@ export class DingTalkHttpsAICardClient implements DingTalkAICardClient {
     });
     await this.mutateWithRetry(lifecycleId, "stream", "/v1.0/card/streaming", input.accessToken, streamBody);
     if (layout) this.progressControlFrames.set(input.outTrackId, layout.footer);
+    if (afterFooter) await afterFooter();
     console.log(
       `[codex-im-gateway] DingTalk AI Card HTTPS streamed finalize=${input.finalize} `
       + `error=${input.error} outTrackId=${input.outTrackId} ${cardContentDiagnostic(content)}`
     );
     if (input.finalize) {
       await this.updateCardState(lifecycleId, input, content, "3", true);
-      this.inputingCards.delete(input.outTrackId);
       this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
     }
   }
@@ -1066,7 +1055,6 @@ export class DingTalkSdkAICardClient implements DingTalkAICardClient {
   private readonly client: DingTalkCardSdkClient;
   private readonly runtime = new RuntimeOptions({ connectTimeout: 30_000, readTimeout: 30_000 });
   private readonly updateChains = new Map<string, Promise<void>>();
-  private readonly inputingCards = new Set<string>();
   private readonly progressSnapshots = new Map<string, Record<string, string>>();
   private readonly progressControlFrames = new Map<string, string>();
   private readonly streamGuids = new DingTalkStreamSequence();
@@ -1112,15 +1100,12 @@ export class DingTalkSdkAICardClient implements DingTalkAICardClient {
       input.onStage?.("delivery-pending");
       await this.deliver(input);
       input.onStage?.("delivered");
-      this.inputingCards.delete(input.outTrackId);
       this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
       // Creation populates the static body. The first update must still send
       // the independent footer through streaming: ordinary data is not rendered
       // by that template component (even when message readback includes it).
       if (input.progressLayout && initial.flowStatus === "2") {
-        const snapshot = initial;
-        this.inputingCards.add(input.outTrackId);
-        this.progressSnapshots.set(input.outTrackId, snapshot);
+        this.progressSnapshots.set(input.outTrackId, initial);
       }
     } catch (error) {
       logCardFailure(error, operation, input.outTrackId);
@@ -1175,25 +1160,18 @@ export class DingTalkSdkAICardClient implements DingTalkAICardClient {
     if (input.presentation === "static") {
       if (!input.finalize) throw new Error("Static DingTalk card cannot represent active work");
       await this.updateCardStateWithRetry(input, content, "3", true);
-      this.inputingCards.delete(input.outTrackId); this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId); return;
+      this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId); return;
     }
-    const firstUpdate = !this.inputingCards.has(input.outTrackId);
     if (!input.finalize && !nativeDingTalkLoading(input)) {
       await this.updateCardStateWithRetry(input, content, "3", true);
-      this.inputingCards.delete(input.outTrackId);
       this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
       return;
     }
-    if (!input.finalize) {
-      const snapshot = layout ? dingTalkProgressCardData(input.contentKey, content) : dingTalkCardInputModeParamMap(input.contentKey, footer);
-      const patch = changedDingTalkCardFields(snapshot, firstUpdate ? undefined : this.progressSnapshots.get(input.outTrackId));
-      if (Object.keys(patch).length) {
-        await this.updateCardStateWithRetry(input, content, "2", true, patch);
-        this.progressSnapshots.set(input.outTrackId, snapshot);
-      }
-    }
-    this.inputingCards.add(input.outTrackId);
+    const afterFooter = !input.finalize && await writeActiveDingTalkCardState(input, content, footer,
+      this.progressSnapshots, this.progressControlFrames.get(input.outTrackId),
+      (flowStatus, patch) => this.updateCardStateWithRetry(input, content, flowStatus, true, patch));
     if (layout && this.progressControlFrames.get(input.outTrackId) === layout.footer) return;
+    if (layout) this.progressControlFrames.delete(input.outTrackId);
     const guid = this.streamGuids.next();
     let lastError: unknown;
     for (const [attempt, retryDelay] of this.retryDelaysMs.entries()) {
@@ -1212,28 +1190,23 @@ export class DingTalkSdkAICardClient implements DingTalkAICardClient {
       try {
         const response = await this.client.streamingUpdateWithOptions(request, headers, this.runtime);
         assertDingTalkCardMutationSucceeded("stream", response);
-        if (layout) this.progressControlFrames.set(input.outTrackId, layout.footer);
-        console.log(
-          `[codex-im-gateway] DingTalk AI Card streamed attempt=${attempt + 1} `
-          + `finalize=${input.finalize} error=${input.error} outTrackId=${input.outTrackId} guid=${guid} `
-          + cardContentDiagnostic(content)
-        );
-        if (input.finalize) {
-          await this.updateCardStateWithRetry(input, content, "3", true);
-          this.inputingCards.delete(input.outTrackId);
-          this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
-        }
-        return;
       } catch (error) {
         lastError = error;
         if (!channelProgressError(error).retryable) throw error;
-        if (attempt + 1 < this.retryDelaysMs.length) {
-          console.warn(
-            `[codex-im-gateway] DingTalk AI Card stream attempt ${attempt + 1} failed; retrying: `
-            + safeCardSdkError(error)
-          );
-        }
+        continue;
       }
+      if (layout) this.progressControlFrames.set(input.outTrackId, layout.footer);
+      if (afterFooter) await afterFooter();
+      console.log(
+        `[codex-im-gateway] DingTalk AI Card streamed attempt=${attempt + 1} `
+        + `finalize=${input.finalize} error=${input.error} outTrackId=${input.outTrackId} guid=${guid} `
+        + cardContentDiagnostic(content)
+      );
+      if (input.finalize) {
+        await this.updateCardStateWithRetry(input, content, "3", true);
+        this.progressSnapshots.delete(input.outTrackId); this.progressControlFrames.delete(input.outTrackId);
+      }
+      return;
     }
     throw lastError instanceof Error ? lastError : new Error(errorDetail(lastError));
   }
@@ -1353,8 +1326,8 @@ function activeDingTalkLayout(input: DingTalkCardActivity & { contentKey: string
 }
 
 /** Display order is independent of the template's legacy field names. */
-function dingTalkProgressCardData(contentKey: string, body: string): Record<string, string> {
-  return { flowStatus: "2", staticMsgContent: body,
+function dingTalkProgressCardData(contentKey: string, body: string, flowStatus: "2" | "3" = "2"): Record<string, string> {
+  return { flowStatus, staticMsgContent: body,
     sys_full_json_obj: JSON.stringify({ order: ["staticMsgContent", contentKey] }),
     config: JSON.stringify({ autoLayout: true }) };
 }
@@ -1379,6 +1352,38 @@ export function dingTalkCardStateParamMap(input: {
 function dingTalkCardInputModeParamMap(contentKey: string, footer?: string): Record<string, string> {
   const { [contentKey]: _body, ...mode } = dingTalkCardStateParamMap({ contentKey, text: "", flowStatus: "2", footer });
   return mode;
+}
+
+/** Input mode can retain rows from an older revision in an open DingTalk chat.
+ * Once an active document replaces any published prefix, render full snapshots
+ * on that card. Keep both regions selected and the stream open for its footer.
+ * On reconnect the previous visible prefix is unknown. Only a fresh card
+ * (initialized at create) or a confirmed append can safely use input mode. */
+async function writeActiveDingTalkCardState(input: DingTalkAICardUpdateInput, body: string, footer: string | undefined,
+  snapshots: Map<string, Record<string, string>>, confirmedFooter: string | undefined,
+  write: (flowStatus: "2" | "3", patch: Record<string, string>) => Promise<void>) {
+  const previous = snapshots.get(input.outTrackId);
+  const appendOnly = previous?.flowStatus === "2" && !!previous.staticMsgContent && body.startsWith(previous.staticMsgContent);
+  const flowStatus = footer === undefined || appendOnly ? "2" : "3";
+  const snapshot = footer === undefined ? dingTalkCardInputModeParamMap(input.contentKey)
+    : dingTalkProgressCardData(input.contentKey, body, flowStatus);
+  const patch = changedDingTalkCardFields(snapshot, previous);
+  const changedFooterInSnapshotMode = flowStatus === "3" && footer !== confirmedFooter;
+  if (!changedFooterInSnapshotMode && !Object.keys(patch).length) return;
+  const publish = async () => {
+    // A streaming footer frame can re-enable typewriter rendering on the client.
+    // Select snapshot mode in the SAME write as the body, even if the last
+    // acknowledged server state already reported mode 3.
+    await write(flowStatus, flowStatus === "3" ? { ...patch, flowStatus, staticMsgContent: body } : patch);
+    snapshots.set(input.outTrackId, snapshot);
+  };
+  if (changedFooterInSnapshotMode) {
+    // A failed/uncertain footer or a failed restoring PUT must not leave a
+    // cached body that could suppress the next full repair on this instance.
+    snapshots.delete(input.outTrackId);
+    return publish;
+  }
+  await publish();
 }
 
 /** Diff confirmed component values, not a concatenated visible document. Keys

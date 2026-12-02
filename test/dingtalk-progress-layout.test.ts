@@ -46,7 +46,6 @@ for (const mode of ["https", "sdk"] as const) for (const legacy of [false, true]
   let stream = make(); t.after(() => stream.suspend());
   const view = () => JSON.parse(values.sys_full_json_obj).order.map((key: string) => values[key]).join("\n\n");
   const running = (expected?: string, hasHeader = true) => {
-    assert.equal(values.flowStatus, "2");
     if (hasHeader) assert.match(values.staticMsgContent, /绑定会话 测试 · Mac mini/);
     else assert.doesNotMatch(values.staticMsgContent, /Mac mini|另一机器/);
     assert.deepEqual(JSON.parse(values.sys_full_json_obj).order, ["staticMsgContent", "msgContent"]);
@@ -63,11 +62,13 @@ for (const mode of ["https", "sdk"] as const) for (const legacy of [false, true]
     assert.equal(Lexer.lex(values.msgContent).at(-1)?.raw.trim(), "任务仍在执行");
   };
   await stream.progress("正在检查选项定义"); running(first);
+  assert.equal(values.flowStatus, "2", "new card has a known displayed prefix");
   for (let i = 0; i < 30; i++) {
     await stream.answer(`分段答案 ${i}\n\n\n\n\n\n\n\n\n\n末行`); await stream.flush(); running(first);
     assert.ok(!/\n{3,}|(?:<br>\s*){3,}/.test(view()), "wire projection has a bounded blank-line run");
     assert.equal((view().match(/```text/g) ?? []).length, 1);
   }
+  assert.equal(values.flowStatus, "3", "replacing earlier preview rows uses full snapshots on the same active card");
   // Reproduce the reported public-summary layout through the real projection
   // and both transports, not just a manually assembled Markdown string.
   await stream.progress("🤔 **Locating work item ID**\n\n**Setting up isolated worktree**");
@@ -107,6 +108,7 @@ for (const mode of ["https", "sdk"] as const) for (const legacy of [false, true]
   const { statusHeader: _legacyHeader, ...saved } = stream.checkpoint(); await stream.suspend();
   stream = make({ ...saved, statusHeader: legacy ? undefined : true, headingContext: legacy ? undefined : saved.headingContext, resultPageBytes: 6000, resultPresentation: "card" });
   url = undefined; await stream.synchronize(); running(undefined, !legacy);
+  assert.equal(values.flowStatus, "3", "restoring an active card replaces its unknown visible history");
   assert.equal(stream.checkpoint().messageId, id); assert.equal(calls.filter(call => call.kind === "create").length, 1);
   assert.doesNotMatch(JSON.stringify(stream.checkpoint()), /203\.0\.113|progressLayout/);
   const final = withIDEEntry("| Option | 值 |\n|---|---|\n| `expiration_timestamp` | Timestamp |\n\n```java\nclass Config {}\n```", second);

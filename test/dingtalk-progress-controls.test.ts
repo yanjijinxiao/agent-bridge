@@ -13,7 +13,14 @@ for (const mode of ["https", "sdk"] as const) test(`DEL-09.6: ${mode} changing p
     if (!reject) { const { msgContent: _unrendered, ...rendered } = body.cardData.cardParamMap; Object.assign(values, rendered); }
     return { statusCode: 200, body: { success: !reject, result: !reject } };
   };
-  const stream = (body: any) => { frames.push(body); if (!rejectStream) values[body.key] = body.content; return { statusCode: 200, body: { success: !rejectStream, result: !rejectStream } }; };
+  const stream = (body: any) => {
+    frames.push(body);
+    if (!rejectStream) {
+      values[body.key] = body.content;
+      if (!body.isFinalize) values.flowStatus = "2"; // reactivates typewriter in the open desktop chat
+    }
+    return { statusCode: 200, body: { success: !rejectStream, result: !rejectStream } };
+  };
   const make = () => mode === "https" ? new DingTalkHttpsAICardClient(async (url, init) => {
     const body = JSON.parse(String(init?.body));
     const response = String(url).endsWith("/streaming") ? stream(body) : state(body);
@@ -49,6 +56,7 @@ for (const mode of ["https", "sdk"] as const) test(`DEL-09.6: ${mode} changing p
   const afterCreate = writes.length;
   await transport.update(input); unique();
   assert.equal(writes.length, afterCreate, "confirmed create already installed both regions; first update must not repaint them");
+  assert.equal(values.flowStatus, "2", "a fresh task opens with native loading");
   for (let i = 0; i < 20; i++) {
     input.progressLayout.body += `\n\n阶段成果${i + 2}：已核对接口`;
     const start = writes.length;
@@ -60,11 +68,38 @@ for (const mode of ["https", "sdk"] as const) test(`DEL-09.6: ${mode} changing p
     assert.match(visible(), new RegExp(`阶段成果${i + 2}：`));
   }
   assert.equal(frames.length, 1, "only the unchanged footer is streamed once; long body updates are static");
+  assert.equal(values.flowStatus, "2", "append-only progress can keep the native cursor");
+  // Keep the chat open: input mode can retain an old elapsed time, a partial
+  // preview and stale tools even though message readback has the full snapshot.
+  input.progressLayout.body += "\n\n回复预览（尚未完成）\n\n对比跑";
+  await transport.update(input);
+  const replaced = "进行中 · 7 分钟\n\n- 对比跑完了，中段 BLUE-27 已核对，阶段 B 结束。\n\n- 🔎 正在执行Python 脚本";
+  input.progressLayout.body = replaced;
+  reject = true;
+  await assert.rejects(transport.update(input));
+  assert.equal(values.flowStatus, "2");
+  assert.match(values.staticMsgContent, /回复预览/);
+  reject = false;
+  await transport.update(input); unique();
+  const replacement = writes.at(-1).cardData.cardParamMap;
+  assert.deepEqual(Object.keys(replacement).sort(), ["flowStatus", "staticMsgContent"]);
+  assert.equal(replacement.flowStatus, "3", "replace revised rows atomically in snapshot mode");
+  assert.match(replacement.staticMsgContent, /7 分钟/);
+  assert.match(replacement.staticMsgContent, /阶段 B 结束/);
+  assert.match(replacement.staticMsgContent, /Python/);
+  assert.doesNotMatch(replacement.staticMsgContent, /回复预览|16 秒/);
+  input.progressLayout.body += "\n\n- 后续阶段";
+  await transport.update(input);
+  assert.deepEqual(Object.keys(writes.at(-1).cardData.cardParamMap).sort(), ["flowStatus", "staticMsgContent"]);
+  assert.equal(values.flowStatus, "3", "an append after a rewrite cannot revive cached preview rows");
+  assert.equal(frames.length, 1);
   const beforeHeartbeat = writes.length; await transport.update(input);
   assert.equal(writes.length, beforeHeartbeat, "heartbeat changes no static fields");
   input.progressLayout.footer = input.progressLayout.footer.replace("workspace/one", "workspace/two");
   const beforeLink = writes.length; await transport.update(input); unique();
-  assert.equal(writes.length, beforeLink);
+  assert.equal(writes.length, beforeLink + 1, "a streamed link change is followed by one ordinary snapshot");
+  assert.equal(values.flowStatus, "3");
+  assert.deepEqual(Object.keys(writes.at(-1).cardData.cardParamMap).sort(), ["flowStatus", "staticMsgContent"]);
   assert.equal(frames.length, 2, "only a changed footer gets a new stream frame");
   assert.match(visible(), /workspace\/two/);
   assert.doesNotMatch(visible(), /workspace\/one/);
@@ -75,12 +110,23 @@ for (const mode of ["https", "sdk"] as const) test(`DEL-09.6: ${mode} changing p
   assert.match(visible(), /workspace\/two/, "failed stream does not commit the new controls");
   rejectStream = false; await transport.update(input);
   assert.match(visible(), /workspace\/three/);
-  assert.equal(writes.length, bodyWrites, "retrying controls cannot repaint the phase document");
+  assert.equal(writes.length, bodyWrites + 1);
+  input.progressLayout.footer = input.progressLayout.footer.replace("workspace/three", "workspace/four");
+  reject = true;
+  await assert.rejects(transport.update(input));
+  const acceptedFooterFrames = frames.length;
+  assert.match(visible(), /workspace\/four/);
+  assert.equal(values.flowStatus, "2", "only the footer was acknowledged");
+  reject = false;
+  await transport.update(input);
+  assert.equal(frames.length, acceptedFooterFrames, "retry the failed snapshot without replaying an accepted footer");
+  assert.equal(values.flowStatus, "3");
   input.progressLayout.body += "\n\n失败后重试的阶段成果"; reject = true;
   const beforeRejected = frames.length;
   await assert.rejects(transport.update(input)); assert.equal(frames.length, beforeRejected);
   reject = false; await transport.update(input); unique(); assert.match(visible(), /失败后重试的阶段成果/);
   transport = make(); await transport.update(input); unique();
+  assert.equal(writes.at(-1).cardData.cardParamMap.flowStatus, "3", "a restored adapter cannot assume an append-only history");
   const beforeRestore = writes.length;
   input.progressLayout.body += "\n\n重连后的阶段成果"; await transport.update(input);
   assert.ok(writes.slice(beforeRestore).every(write => !JSON.stringify(write.cardData.cardParamMap).includes("/stop")));
