@@ -2,6 +2,11 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.2] - 2026-12-02
+
+- When Codex finishes a turn and the live completion event is missed, the Gateway can recover the confirmed final reply for that turn and update the original task card. The completed card drops its stop control.
+- In groups with per-member sessions and automatic session creation, a first message containing only a DingTalk quote can now start the sender's session. Quoted commands are passed to the agent as reference text.
+
 ## [0.7.1] - 2026-11-26
 
 - Codex progress cards show stage findings and the current reply preview before recent file checks and commands. Reconnecting restores the same order.
