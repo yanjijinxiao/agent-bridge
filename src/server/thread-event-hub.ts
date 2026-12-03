@@ -52,7 +52,10 @@ type FollowState = {
   checkpointTurnId?: string;
   initialized: boolean;
   runtime?: CodexThreadState;
-  runtimeRecovery?: NonNullable<SessionFollowStatus["runtimeRecovery"]> & { checkpoint?: ChannelStreamCheckpoint };
+  runtimeRecovery?: NonNullable<SessionFollowStatus["runtimeRecovery"]> & {
+    checkpoint?: ChannelStreamCheckpoint;
+    announced?: Pick<NonNullable<SessionFollowStatus["runtimeRecovery"]>, "phase" | "message">;
+  };
   observedAt?: string;
   syncStatus?: "pending" | "syncing" | "synced" | "unconfirmed" | "failed";
   lastAttemptAt?: string;
@@ -427,6 +430,8 @@ export class ThreadEventHub {
           if (!inputRecoveryFailure) this.options.onSystemError?.(sub, snapshot);
           this.failSync(sub, { code: "unavailable", message: [inputRecoveryFailure
             ? "会话处于系统错误状态（systemError）；旧输入回执尚未核对完成，暂未启动自动重载。"
+            : runtime.lastTurnFailure?.code === "rate-limit"
+            ? "上游限流已结束此轮。会话绑定已保留，可稍后发送新消息。"
             : this.options.onSystemError
             ? runtime.lastTurnFailure ? "会话处于系统错误状态（systemError）；已进入受控恢复检查，绑定保留，旧消息未重发。"
               : "会话处于系统错误状态（systemError）；缺少可信失败轮次，暂不能自动重载，绑定保留。"
@@ -992,8 +997,13 @@ export class ThreadEventHub {
       if (this.stopped || !this.isLive(sub)) return;
       assertSource?.();
       const state = this.state(sub), previous = state.runtimeRecovery;
-      const reuse = previous?.turnId === progress.turnId && !(progress.phase === "recovering" && previous.checkpoint?.finished);
-      const record = { ...progress, ...(reuse ? { checkpoint: previous!.checkpoint } : {}) };
+      const checkpoint = previous?.turnId === progress.turnId ? previous.checkpoint : undefined;
+      const ongoing = ["recovering", "restoring", "waiting"].includes(progress.phase);
+      // Older records already contain both the acknowledged card and the status
+      // it displayed. Retain that receipt across intermediate retry phases.
+      const announced = checkpoint?.finished ? previous!.announced ?? { phase: previous!.phase, message: previous!.message } : undefined;
+      const alreadyAnnounced = announced && (ongoing || announced.phase === progress.phase && announced.message === progress.message);
+      const record = { ...progress, announced, checkpoint: checkpoint?.finished && !alreadyAnnounced && sub.progressEnabled !== false ? undefined : checkpoint };
       state.runtimeRecovery = record;
       if (progress.phase === "recovered" && verifiedState?.threadId === scope.threadId && verifiedState.persistence === "active"
         && ["idle", "active"].includes(verifiedState.runtimeStatus)
@@ -1003,18 +1013,20 @@ export class ThreadEventHub {
         state.syncStatus = "synced"; delete state.syncFailure;
       }
       this.save();
-      if (sub.progressEnabled === false) return;
+      if (sub.progressEnabled === false || alreadyAnnounced) return;
       const stream = new ChannelTurnPresentation(this.presentationClient(sub, undefined, undefined, assertSource), sub.recipientId, {
         headingContext: sub.headingContext, restore: record.checkpoint, contextToken: sub.contextToken,
         decorateProgress: this.options.decorateProgress ? text => this.options.decorateProgress!(sub, text) : undefined,
         save: checkpoint => {
           assertSource?.();
           if (!this.isLive(sub) || state.runtimeRecovery !== record) throw Error("System recovery presentation owner changed");
-          record.checkpoint = checkpoint; this.save();
+          record.checkpoint = checkpoint;
+          if (checkpoint.finished && !ongoing) record.announced = { phase: progress.phase, message: progress.message };
+          this.save();
         }
       });
       try {
-        if (["recovering", "restoring", "waiting"].includes(progress.phase)) { await stream.progress(progress.message); await stream.flush(); }
+        if (ongoing) { await stream.progress(progress.message); await stream.flush(); }
         else {
           let text = progress.message;
           try { text = await this.options.decorateFinal?.(sub, text) ?? text; } catch { /* optional IDE metadata */ }

@@ -181,6 +181,40 @@ test("system recovery progress uses one separate card and never rewrites a faile
   assert.equal(f.read().checkpoint.terminal.outcome, "failed");
 });
 
+test("repeat recovery attempts keep one unconfirmed notice across restart and announce a later recovery once", async t => {
+  const f = fixture(t);
+  let starts = 0;
+  f.sub.client.capabilities = { ...TEXT_CAPABILITIES, progress: "available", turnStatusHeader: "available" };
+  f.sub.client.startTextStream = async () => ({ messageId: `recovery-${++starts}` });
+  f.sub.client.updateTextStream = async input => { f.updates.push(input); };
+  const scope = { hostId: "local", threadId: "thread", turnId: "turn" };
+  const failed = { turnId: "turn", phase: "failed" as const, attempts: 1, message: "恢复未确认", updatedAt: 1 };
+  const first = f.create();
+  await first.systemRecoveryNotice(scope, failed);
+  assert.equal(starts, 1);
+  await first.stop();
+  const legacy = f.read();
+  delete legacy.runtimeRecovery.announced;
+  f.save(legacy);
+  const next = f.create();
+  for (const attempts of [2, 3, 1]) {
+    await next.systemRecoveryNotice(scope, { ...failed, attempts, phase: "recovering" });
+    await next.systemRecoveryNotice(scope, { ...failed, attempts });
+  }
+  assert.equal(next.status("binding").runtimeRecovery?.phase, "failed");
+  assert.equal(starts, 1);
+  await next.systemRecoveryNotice(scope, { ...failed, phase: "unsupported", message: "请在原生客户端处理" });
+  assert.equal(starts, 2);
+  const recovered = { ...failed, phase: "recovered" as const, message: "原会话已恢复" };
+  const idle = { ...f.snapshot.state, runtimeStatus: "idle" as const };
+  await next.systemRecoveryNotice(scope, recovered, idle);
+  await next.systemRecoveryNotice(scope, recovered, idle);
+  assert.equal(starts, 3);
+  assert.match(f.updates.at(-1)!.text, /原会话已恢复/);
+  await next.systemRecoveryNotice({ ...scope, turnId: "another" }, { ...failed, turnId: "another" });
+  assert.equal(starts, 4);
+});
+
 test("disabled progress still exposes system recovery metadata without creating cards", async t => {
   const f = fixture(t), hub = f.create(); f.sub.progressEnabled = false;
   await hub.systemRecoveryNotice({ hostId: "local", threadId: "thread", turnId: "turn" },

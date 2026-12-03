@@ -10,6 +10,8 @@ Gateway 的业务端口是 src/codex/backend.ts。Gateway 通过 connectorOnlyBa
 
 ## 冷恢复权限
 
+仅挂载 App Server 控制 socket 的 Connector 可以恢复宿主机上的会话。若原生选中的 `sessions` 或 `archived_sessions` 目录在 Connector 中不存在，Connector 通过同一 App Server 的独立只读连接获取原生记录，核对 thread 身份并恢复最新权限，再检查原写入授权。此路径受整文件大小上限约束。目录可见时继续使用设备侧有界读取，文件缺失、权限拒绝或身份不匹配都会阻止提交。
+
 NATIVE-02.8 区分 Connector/Gateway 客户端重连与原生核心进程重启。0.167.0 的裸 thread/resume 冷加载会丢失网络和额外写目录；原先保持同一 native PID 的 NATIVE-02.2 不覆盖此缺陷。
 
 六个恢复调用统一经过 resumeThread。先 thread/read 核对精确身份和加载状态；已加载线程只附着，不回放权限。notLoaded 时，以该原生服务返回的记录定位最新 thread_settings_applied 或 turn_context。nativePermissionProjection 按同一套规则验证权限。不建缓存、不回滚到更早的宽授权、不读取同名本机文件。模型、effort、Plan、指令与项目归属不进入恢复投影。

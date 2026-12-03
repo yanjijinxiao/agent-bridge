@@ -1114,6 +1114,10 @@
           "scenario": "受管本机和 SSH 共享核心冷恢复在原执行主机读取最新原生权限，长记录不受整文件上限影响。不能回放旧权限，失败按明确未提交保存。",
           "tests": [
             {
+              "file": "test/native-permission-resume.test.ts",
+              "name": "socket-only Connector reads cold permissions from its daemon when the rollout directory is absent"
+            },
+            {
               "file": "test/forwarding-inbox.test.ts",
               "name": "NATIVE-02.10: inbox reports timeout as known not submitted"
             },
@@ -10219,6 +10223,26 @@
             }
           ],
           "verifiedBoundary": "真实协调器和文件；backend快照/写入替身。原2例失败，恢复补偿真实native场景另属REC-01.2。"
+        },
+        {
+          "id": "REC-01.5",
+          "scenario": "历史限流轮次停止后台重载，同一订阅的重复恢复检查复用已送达回执，结果变化后再通知。",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/system-error-recovery.test.ts",
+              "name": "observing a rate-limited turn does not start another recovery, including after restart"
+            },
+            {
+              "file": "test/thread-system-error.test.ts",
+              "name": "repeat recovery attempts keep one unconfirmed notice across restart and announce a later recovery once"
+            }
+          ],
+          "implementation": [
+            {"file": "src/server/system-error-recovery.ts", "sha256": "e95d6da9d43faa96c1806511ec08a15aa438ef2ca98a301d263b6741f9148754"},
+            {"file": "src/server/thread-event-hub.ts", "sha256": "b8fa06f269c8ad6778658d919f20c46a894178731ef044f4f14e6d3b85dea1bc"}
+          ],
+          "verifiedBoundary": "真实协调器、订阅与落盘重启，原生接口和渠道回执使用替身。"
         }
       ]
     },

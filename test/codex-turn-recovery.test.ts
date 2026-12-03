@@ -45,6 +45,10 @@ test("current and legacy native errors have safe, precise classification", () =>
     assert.equal(codexFailureCode({ codexErrorInfo: code }), expected);
   }
   assert.equal(codexFailureCode({ codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } } }), "upstream-connection");
+  for (const code of ["responseTooManyFailedAttempts", "response_too_many_failed_attempts"]) {
+    assert.equal(codexFailureCode({ codexErrorInfo: { [code]: { httpStatusCode: 429 } } }), "rate-limit");
+    assert.equal(codexFailureCode({ codexErrorInfo: { [code]: { httpStatusCode: 503 } } }), "upstream-connection");
+  }
   assert.equal(codexFailureCode({ message: "unknown", additionalDetails: "Selected model is at capacity" }), "upstream-error");
   const summary = userFacingMessageHandlingError(new CodexTurnExecutionError("failed", "PRIVATE_TOKEN", "model-capacity"));
   assert.match(summary, /容量不足/); assert.match(summary, /没有继续重试/);

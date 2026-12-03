@@ -6,6 +6,10 @@
 
 ## 系统状态重载
 
+上游返回 429 时，观察同一失败轮次只交付该轮的失败结果。定时观察不会借此发起新一轮会话重载。已开始的原生归档补偿、重启后对中断操作的核对，以及用户再次发送消息时的提交前检查，仍按原会话处理。
+
+恢复通知按订阅和失败轮次保存投递回执。首次结果卡送达后，后台重试只刷新 /status。终态或给用户的处理说明发生变化时再通知。重启可复用旧版已结束卡片的回执；同群不同成员的会话各自记录。
+
 真实入口：AccountManager 的原生状态观察/提交前检查 → SystemErrorRecoveryCoordinator.request → AppServerCodexRunner.recoverSystemError。scope 是 host/thread/failedTurn 三元组，不能按工作目录或群名归并。新的输入、换绑、执行代次变化及未知提交会使旧 guard 失效。
 
 恢复前再次读取持久状态、runtime、最新失败轮、活动轮、待审批/提问及原生队列。旧失败已结束、仍有执行、排队输入或活动 Goal 时不能借状态修复启动推理。原生恢复使用同一 thread 的 unsubscribe/resume 或 archive/unarchive 生命周期，没有 turn/start，也没有空提示重试。适配器返回“recovered”后还要独立读取原生状态才报告成功。

@@ -60,13 +60,24 @@ export function resolveLocalAppServerTransport(
     await runCodexDaemonCommand(command.command, [...command.argsPrefix, "app-server", "daemon", "start"], options.commandTimeoutMs, codexHome);
   };
 
+  const readPermissions = nativePermissionSource((script, input) => ({ command: process.execPath, args: ["-e", script, input] }), codexHome);
   return {
     command: process.execPath,
     args: ["-e", APP_SERVER_SOCKET_RELAY, socketPath],
     label: managed ? "managed-daemon" : "configured-daemon",
     mode: "daemon-proxy",
     prepare: ensureAvailable,
-    readNativePermissions: nativePermissionSource((script, input) => ({ command: process.execPath, args: ["-e", script, input] }), codexHome)
+    readNativePermissions: async input => {
+      const relative = path.relative(codexHome, input.file);
+      const root = relative.split(path.sep)[0];
+      if (root === "sessions" || root === "archived_sessions") {
+        try { await fs.promises.lstat(path.join(codexHome, root)); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        }
+      }
+      return readPermissions(input);
+    }
   };
 }
 

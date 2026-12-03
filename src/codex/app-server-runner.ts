@@ -195,7 +195,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
   private closePromise?: Promise<void>;
   private readonly permissionReaders = new Set<AppServerCodexRunner>();
   private readonly permissionScanAbort = new AbortController();
-  private readonly permissionScans = new Set<Promise<Record<string, unknown>>>();
+  private readonly permissionScans = new Set<Promise<unknown>>();
   private retiringTransport?: Promise<void>;
   private nextId = 1;
   private stderr = "";
@@ -2006,9 +2006,13 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     if (read) {
       const scan = read({ file, threadId, signal: this.permissionScanAbort.signal, timeoutMs });
       this.permissionScans.add(scan);
-      try { return await scan; } finally { this.permissionScans.delete(scan); }
+      try {
+        const settings = await scan;
+        if (settings !== undefined) return settings;
+      } finally { this.permissionScans.delete(scan); }
     }
-    // Custom transports without a device reader keep the native RPC path.
+    // Socket-only Connectors and transports without a device reader use the
+    // owning daemon. A rejected or invalid device read never reaches this path.
     // fs/readFile has no range parameter. Never decode an oversized response.
     const result = await this.readPermissionFile(file, timeoutMs).catch(error => {
       if (error instanceof CodexCommunicationError && error.code === "timeout") throw new ColdPermissionError("timeout", threadId);

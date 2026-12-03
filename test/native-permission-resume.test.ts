@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { resolveLocalAppServerTransport } from "../src/codex/app-server-daemon.js";
+import type { AppServerTransport } from "../src/codex/app-server-transport.js";
 import { nativePermissionResume } from "../src/codex/native-permission-resume.js";
 import { AppServerCodexRunner } from "../src/codex/app-server-runner.js";
 import { ColdPermissionError } from "../src/codex/cold-permission-error.js";
-import type { NativePermissionSource } from "../src/codex/native-permission-source.js";
 
 const id = "native-thread", cwd = "/workspace";
 const special = (kind: string, access: string) => ({ path: { type: "special", value: { kind } }, access });
@@ -101,19 +105,37 @@ for (const variant of ["foreign-header", "foreign-settings", "internal", "torn",
   });
 }
 
-function runner(state = "notLoaded", contents = rollout(applied(settings())), readNativePermissions?: NativePermissionSource) {
+function runner(state = "notLoaded", contents = rollout(applied(settings())), readNativePermissions?: AppServerTransport["readNativePermissions"], nativeFile = "/native/owner.jsonl") {
   const r = new AppServerCodexRunner(readNativePermissions ? {
     transport: { command: process.execPath, args: [], label: "test", mode: "daemon-proxy", readNativePermissions }
   } : {}) as any;
   const calls: Array<{ method: string; params: any }> = [];
   r.request = async (method: string, params: any) => {
     calls.push({ method, params });
-    if (method === "thread/read") return { thread: { id, path: "/native/owner.jsonl", status: { type: state } } };
+    if (method === "thread/read") return { thread: { id, path: nativeFile, status: { type: state } } };
     if (method === "fs/readFile") return { dataBase64: Buffer.from(contents).toString("base64") };
     return { thread: { id } };
   };
   return { r, calls };
 }
+test("socket-only Connector reads cold permissions from its daemon when the rollout directory is absent", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "socket-only-codex-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const transport = resolveLocalAppServerTransport({ mode: "daemon", codexHome: home })!;
+  const dir = path.join(home, "sessions"), file = path.join(dir, "owner.jsonl");
+  const { r, calls } = runner("notLoaded", undefined, transport.readNativePermissions, file);
+  t.after(() => r.close());
+  r.readPermissionFile = (nativePath: string) => r.request("fs/readFile", { path: nativePath });
+  await r.resumeThread({ threadId: id });
+  assert.deepEqual(calls.map(c => c.method), ["thread/read", "fs/readFile", "thread/resume"]);
+  assert.equal(calls[1].params.path, file);
+  assert.equal(calls[2].params.approvalPolicy, "on-request");
+  assert.equal(calls[2].params.sandbox, "workspace-write");
+  fs.mkdirSync(dir);
+  calls.length = 0;
+  await assert.rejects(r.resumeThread({ threadId: id }), ColdPermissionError);
+  assert.deepEqual(calls.map(c => c.method), ["thread/read"]);
+});
 test("NATIVE-02.8: cold restoration uses the native host file and checks revoked source before its only resume", async () => {
   const f = runner(); let current = true;
   const request = f.r.request;

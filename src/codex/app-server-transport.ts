@@ -7,5 +7,7 @@ export type AppServerTransport = {
   readonly label?: string;
   readonly mode?: "stdio" | "daemon-proxy" | "remote-daemon";
   readonly prepare?: () => Promise<void>;
-  readonly readNativePermissions?: NativePermissionSource;
+  /** A socket-only Connector can see the daemon without sharing its rollout
+   * directory. Undefined delegates this read to the same daemon's native RPC. */
+  readonly readNativePermissions?: (input: Parameters<NativePermissionSource>[0]) => Promise<Record<string, unknown> | undefined>;
 };

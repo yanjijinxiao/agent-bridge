@@ -57,7 +57,17 @@ export class SystemErrorRecoveryCoordinator {
     const scopes = scope ? [scope] : Object.values(this.records).filter(row => row.hostId === hostId && row.threadId === snapshot.state.threadId
       && (row.restoreActive || ["recovering", "waiting"].includes(row.phase)
         || ["failed", "deferred"].includes(row.phase) && snapshot.state.lastTurnFailure?.turnId === row.turnId));
-    for (const target of scopes) void this.request(target).catch(() => console.warn("[codex-im-gateway] system recovery ledger unavailable; native inputs unchanged"));
+    for (const target of scopes) {
+      const { lastTurnFailure, runtimeStatus } = snapshot.state;
+      const previous = this.records[key(target)];
+      // A provider 429 ends the turn. Polling that same failure cannot lift
+      // the limit. Preserve native compensation and read-only reconciliation
+      // of an interrupted repair, including entries from earlier releases.
+      if (lastTurnFailure?.turnId === target.turnId && lastTurnFailure.code === "rate-limit"
+        && runtimeStatus !== "idle" && runtimeStatus !== "active" && !previous?.restoreActive
+        && previous?.phase !== "recovering") continue;
+      void this.request(target).catch(() => console.warn("[codex-im-gateway] system recovery ledger unavailable; native inputs unchanged"));
+    }
   }
   private scope(snapshot: CodexThreadSnapshot, hostId: string): SystemRecoveryScope | undefined {
     const s = snapshot.state, failure = s.lastTurnFailure;

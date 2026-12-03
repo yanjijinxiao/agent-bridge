@@ -97,6 +97,32 @@ test("capacity recovery retains its separate coordinator", async t => {
   const f = fixture(t), snapshot = failed(); snapshot.state.lastTurnFailure!.code = "model-capacity";
   f.manager.offer(snapshot, scope.hostId); await new Promise(resolve => setImmediate(resolve)); assert.equal(f.calls(), 0);
 });
+test("observing a rate-limited turn does not start another recovery, including after restart", async t => {
+  const f = fixture(t);
+  const snapshot = f.snapshot();
+  snapshot.state.lastTurnFailure!.code = "rate-limit";
+  f.manager.offer(snapshot, scope.hostId);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.manager.status(scope), undefined);
+  assert.equal(f.notices.length, 0);
+
+  // Old Gateways left a failed record eligible again after its cooldown.
+  const old = { ...scope, attempts: 3, updatedAt: 0, nextAt: 1, phase: "failed", message: "恢复未确认" };
+  fs.writeFileSync(f.filePath, JSON.stringify({ [JSON.stringify([scope.hostId, scope.threadId, scope.turnId])]: old }));
+  const restored = new SystemErrorRecoveryCoordinator(f.options);
+  t.after(() => restored.stop());
+  for (const status of ["notLoaded", "systemError"] as const) {
+    snapshot.state.runtimeStatus = status;
+    restored.offer(snapshot, scope.hostId);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(restored.status(scope), old);
+  assert.equal(f.notices.length, 0);
+  assert.equal(f.calls(), 0);
+  // A new user input can still explicitly request a guarded session repair.
+  assert.equal((await restored.request(scope))?.runtimeStatus, "idle");
+  assert.equal(f.calls(), 1);
+});
 test("malformed optional recovery ledger is preserved and disables native resets", async t => {
   const f = fixture(t), raw = '{"bad":true}'; fs.writeFileSync(f.filePath, raw);
   const manager = new SystemErrorRecoveryCoordinator(f.options); await manager.request(scope); await manager.stop();

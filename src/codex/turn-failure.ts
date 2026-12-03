@@ -19,7 +19,9 @@ export function codexFailureCode(error: unknown): CodexFailureCode {
   if (nativeCode === "contextwindowexceeded" || /context (?:window|length).*(?:exceed|limit|too)|maximum context length/i.test(message)) return "context-window";
   if (["usagelimitexceeded", "sessionbudgetexceeded"].includes(nativeCode) || /usage limit|quota exceeded|insufficient_quota/i.test(message)) return "usage-limit";
   if (nativeCode === "unauthorized" || /unauthorized|invalid api key|authentication failed/i.test(message)) return "unauthorized";
-  if (nativeCode === "ratelimitexceeded" || /rate limit|too many requests/i.test(message)) return "rate-limit";
+  const retryError = info && typeof info === "object" ? Object.values(info)[0] : undefined;
+  if (nativeCode === "ratelimitexceeded" || /rate limit|too many requests/i.test(message)
+    || nativeCode === "responsetoomanyfailedattempts" && retryError?.httpStatusCode === 429) return "rate-limit";
   if (nativeCode === "serveroverloaded" || /(?:selected )?model is at capacity|model.*(?:overloaded|capacity)|server overloaded/i.test(message)) return "model-capacity";
   if (/model.*(?:not found|does not exist|not available|not supported)/i.test(message)) return "model-unavailable";
   if (/workspace routing discovery failed/i.test(message)) return "workspace-routing";
