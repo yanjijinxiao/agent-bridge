@@ -40,6 +40,7 @@ import { ForwardingInbox, type ForwardingTarget } from "../bridge/forwarding-inb
 import { ForwardingDeferredError } from "../bridge/forwarding-error.js";
 import { ordersPromptInput, parseCommand } from "../bridge/channel-commands.js";
 import type { ChannelMessage } from "../channels/message.js";
+import { AccessController } from "../bridge/access.js";
 import { prepareTurnSubmission, TurnSubmission, TurnDeliveryError, TurnApplicationError } from "../bridge/turn-submission.js";
 import { CodexCommunicationError } from "../codex/communication-error.js";
 import { AppServerRequestMonitor, type NativeRequestMonitor } from "./app-server-request-monitor.js";
@@ -167,8 +168,10 @@ export type AccountSummary = PublicWeixinAccount & {
   pairedSenderIds: string[];
   lastActiveSenderId?: string;
   lastActiveActorId?: string;
+  lastActiveActorPaired?: boolean;
   lastAuthorizedSenderId?: string;
   lastAuthorizedActorId?: string;
+  lastAuthorizedActorPaired?: boolean;
   sessionCount: number;
 };
 
@@ -386,25 +389,20 @@ export class AccountManager {
     const principalAccounts = () => listAccounts(options.paths).map(account => ({ accountId: account.accountId, channel: accountChannel(account),
       providerId: account.channel === "dingtalk" ? account.clientId : account.channel === "feishu" ? account.appId : account.botId ?? account.accountId }));
     this.ideApprovals = new IDEApprovalService({ root: options.paths.root,
-      // Exact actor lookup only. Never use requireAccess(actor, conversation):
-      // its group-wide ACL is intentionally insufficient for browser pairing.
-      allowedPersonal: principal => this.storeFor(principal.accountId).listPairedSenderIds().includes(principal.actorId),
+      // Browser pairing requires a durable personal grant on this channel.
+      allowedPersonal: principal => this.accountAccess(principal.accountId, principal.channel).isPaired(principal.actorId),
       accounts: principalAccounts });
     this.admission = new AdmissionService({ root: options.paths.root, accounts: principalAccounts,
       accessStatus: (principal, conversationId) => {
-        const paired = this.storeFor(principal.accountId).listPairedSenderIds();
-        const allowed = new Set([...paired, ...this.configProvider().allowedSenderIds]);
+        const access = this.accountAccess(principal.accountId, principal.channel);
         // Report the existing IM ACL and personal IDE eligibility separately;
         // neither a configured ID nor a group grant enrolls a browser identity.
         const ide = this.ideApprovals.registrationStatus(principal);
-        return { personal: allowed.has(principal.actorId), conversation: allowed.has(conversationId),
+        return { personal: access.isAllowed(principal.actorId), conversation: access.isConversationAllowed(conversationId),
           ide: ide === "unavailable" ? null : ide === "allowed" || ide === "registered" };
       },
-      allowed: (accountId, actorId, conversationId) => {
-        const paired = this.storeFor(accountId).listPairedSenderIds();
-        const configured = this.configProvider().allowedSenderIds;
-        return [...paired, ...configured].some(id => id === actorId || id === conversationId);
-      }, allow: (accountId, target) => this.allowSender(accountId, target) });
+      allowed: (accountId, actorId, conversationId, channel) => this.accountAccess(accountId, channel).requireAccess(actorId, conversationId).allowed,
+      allow: (accountId, target) => this.allowSender(accountId, target) });
     this.ide = new WorkspaceIDEManager({ root: options.paths.root, resolve: (accountId, sessionId) => this.ideWorkspace(accountId, sessionId),
       ...(options.peerRegistry ? { transport: new ConnectorIDEHostTransport(options.peerRegistry) } : {}),
       refresh: (accountId, sessionId) => this.refreshIDEWorkspace(accountId, sessionId) });
@@ -542,8 +540,7 @@ export class AccountManager {
       if (account?.channel !== "dingtalk") return false;
       const store = this.storeFor(person.accountId);
       store.refresh();
-      const allowed = [...this.configProvider().allowedSenderIds, ...store.listPairedSenderIds()];
-      if (!allowed.includes(person.actorId) && !allowed.includes(person.conversationId)) return false;
+      if (!this.accountAccess(person.accountId, account.channel).requireAccess(person.actorId, person.conversationId).allowed) return false;
       return [memberBinding(person.conversationId, person.actorId), person.conversationId].some(address => {
         if ("threadId" in scope) {
           const session = store.getBoundSession(address);
@@ -1898,26 +1895,37 @@ export class AccountManager {
   }
 
   allowSender(accountId: string, senderId: string): void {
-    const entry = this.entries.get(loadAccount(this.options.paths, accountId).accountId);
+    const account = loadAccount(this.options.paths, accountId);
+    const entry = this.entries.get(account.accountId);
     if (entry?.service) {
       entry.service.allowSender(senderId);
       return;
     }
     const store = this.storeFor(accountId);
-    store.setPairedSenderIds([...store.listPairedSenderIds(), senderId]);
+    const access = this.accountAccess(accountId, accountChannel(account));
+    access.allow(senderId);
+    store.setPairedSenderIds(access.listPairedSenderIds());
   }
 
   removeSender(accountId: string, senderId: string): void {
-    if (this.configProvider().allowedSenderIds.includes(senderId))
+    const account = loadAccount(this.options.paths, accountId);
+    const access = this.accountAccess(accountId, accountChannel(account));
+    if (access.isConfigured(senderId))
       throw new Error("此身份还在固定准入配置 allowedSenderIds 中；请先从该配置移除，再撤销个人准入。");
-    this.ideApprovals.revokePersonalAccess(loadAccount(this.options.paths, accountId).accountId, senderId);
-    const entry = this.entries.get(loadAccount(this.options.paths, accountId).accountId);
+    this.ideApprovals.revokePersonalAccess(account.accountId, senderId);
+    const entry = this.entries.get(account.accountId);
     if (entry?.service) {
       entry.service.removeSender(senderId);
       return;
     }
     const store = this.storeFor(accountId);
-    store.setPairedSenderIds(store.listPairedSenderIds().filter((candidate) => candidate !== senderId));
+    access.remove(senderId);
+    store.setPairedSenderIds(access.listPairedSenderIds());
+  }
+
+  private accountAccess(accountId: string, channel: string | undefined) {
+    return new AccessController({ channel, allowedSenderIds: this.configProvider().allowedSenderIds,
+      pairedSenderIds: this.storeFor(accountId).listPairedSenderIds() });
   }
 
   private storeFor(accountId: string): RuntimeStateStore {
@@ -2041,8 +2049,8 @@ export class AccountManager {
     if (!entry?.service || entry.controller?.signal.aborted || !["starting", "running"].includes(entry.status))
       throw new ForwardingDeferredError("渠道正在切换，消息暂缓转发。");
     const store = this.storeFor(accountId), replyTargetId = message.replyTargetId ?? message.senderId;
-    const allowedIds = new Set([...this.configProvider().allowedSenderIds, ...store.listPairedSenderIds()]);
-    store.rememberChannelIdentity(message.senderId, bindingRecipient(replyTargetId), allowedIds.has(message.senderId) || allowedIds.has(bindingRecipient(replyTargetId)));
+    const access = this.accountAccess(accountId, entry.client?.channel);
+    store.rememberChannelIdentity(message.senderId, bindingRecipient(replyTargetId), access.requireAccess(message.senderId, replyTargetId).allowed);
     entry.webhook?.publish({ direction: "inbound", id: message.id, senderId: message.senderId, text: message.text,
       attachments: message.attachments.map(({ kind, label }) => ({ kind, label })) });
     await this.receiptsFor(accountId).handle(message, () => entry.service!.handleMessage(message));
@@ -2170,10 +2178,11 @@ export class AccountManager {
       const binding = sessionExecutionScope(store, session);
       const assertCurrent = () => {
         this.assertRuntimeWritable();
-        const personallyAllowed = [...this.configProvider().allowedSenderIds, ...store.listPairedSenderIds()].includes(source.actorId);
-        const admitted = personallyAllowed || [...this.configProvider().allowedSenderIds, ...store.listPairedSenderIds()].includes(source.conversationId)
+        const access = this.accountAccess(source.accountId, entry.client?.channel);
+        const personallyAllowed = access.isAllowed(source.actorId);
+        const admitted = personallyAllowed || access.isConversationAllowed(source.conversationId)
           || peers.sharing.admitted(source);
-        const role = store.roleFor(source.conversationId, source.actorId) ?? (personallyAllowed ? "controller" : store.roleFor(source.conversationId, "*") ?? "participant");
+        const role = store.roleFor(source.conversationId, source.actorId, entry.client?.channel) ?? (personallyAllowed ? "controller" : store.roleFor(source.conversationId, "*") ?? "participant");
         if (entry.status !== "running" || !binding.current() || !admitted || role === "viewer"
           || !peers.sourcesForScope(scope).some(p => p.accountId === source.accountId && p.conversationId === source.conversationId && p.actorId === source.actorId))
           throw Error("Remote recovery source is no longer authorized");
@@ -2995,17 +3004,22 @@ export class AccountManager {
   private summary(account: ChannelAccount): AccountSummary {
     const entry = this.entries.get(account.accountId);
     const store = this.storeFor(account.accountId);
+    const pairedSenderIds = store.listPairedSenderIds();
+    const access = new AccessController({ channel: accountChannel(account), pairedSenderIds });
+    const activeActor = store.getLastActiveActorId(), authorizedActor = store.getLastAuthorizedActorId();
     return {
       ...publicAccount(account),
       status: entry?.status ?? "stopped",
       ...(entry?.connection ? { connection: entry.connection } : {}),
       ...(entry?.client ? { capabilities: entry.client.capabilities } : {}),
       ...(entry?.error ? { error: entry.error } : {}),
-      pairedSenderIds: store.listPairedSenderIds(),
+      pairedSenderIds,
       lastActiveSenderId: store.getLastActiveSenderId(),
-      lastActiveActorId: store.getLastActiveActorId(),
+      lastActiveActorId: activeActor,
+      ...(activeActor && { lastActiveActorPaired: access.isPaired(activeActor) }),
       lastAuthorizedSenderId: store.getLastAuthorizedSenderId(),
-      lastAuthorizedActorId: store.getLastAuthorizedActorId(),
+      lastAuthorizedActorId: authorizedActor,
+      ...(authorizedActor && { lastAuthorizedActorPaired: access.isPaired(authorizedActor) }),
       sessionCount: store.listSessions().length
     };
   }

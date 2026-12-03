@@ -7,7 +7,7 @@ import { writeJsonFile } from "../state/json-store.js";
 import { channelPrincipalSchema, type ChannelPrincipal } from "../channels/principal.js";
 import type { ChannelMessage } from "../channels/message.js";
 import { createChoiceCard, type ChannelActionCard } from "../channels/action-card.js";
-import { copyBlock } from "../channels/copyable.js";
+import { copyBlock, copyableChoices } from "../channels/copyable.js";
 
 const id = z.string().regex(/^[a-f0-9]{12}$/);
 const observationSchema = z.object({ id, version: z.string().regex(/^[a-f0-9]{64}$/), principal: channelPrincipalSchema,
@@ -34,7 +34,7 @@ export class AdmissionService {
   private state: z.infer<typeof schema> = { version: 1, admins: [], observations: [] };
   error?: string;
   constructor(private readonly options: { root: string; accounts: () => { accountId: string; channel: string; providerId: string }[];
-    allowed: (accountId: string, actorId: string, conversationId: string) => boolean;
+    allowed: (accountId: string, actorId: string, conversationId: string, channel: ChannelPrincipal["channel"]) => boolean;
     accessStatus?: (principal: ChannelPrincipal, conversationId: string) => AdmissionAccessStatus;
     allow: (accountId: string, target: string) => void; now?: () => number }) {
     this.file = path.join(options.root, "admission.json");
@@ -50,7 +50,7 @@ export class AdmissionService {
   private assertReady() { if (this.error) throw Error(this.error); }
   private save(next: typeof this.state) { this.assertReady(); writeJsonFile(this.file, next, { durable: true }); this.state = next; }
   private current(r: AdmissionRequest) { return r.expiresAt > this.now() && this.valid(r.principal); }
-  private allowed(r: AdmissionRequest) { return this.options.allowed(r.principal.accountId, r.principal.actorId, r.conversationId); }
+  private allowed(r: AdmissionRequest) { return this.options.allowed(r.principal.accountId, r.principal.actorId, r.conversationId, r.principal.channel); }
   isAdmin(p: ChannelPrincipal) { return !this.error && this.valid(p) && this.state.admins.some(a => key(a) === key(p)); }
   snapshot() {
     if (this.error) return { admins: [], candidates: [], requests: [], error: this.error };
@@ -122,6 +122,18 @@ export class AdmissionService {
       ? `已仅允许用户 ${r.principal.actorId}，可使用 IM 并为本人浏览器配对 IDE；没有授予准入审批管理员权限。请申请人重新发送原消息。`
       : `已允许整个群聊 ${r.conversationId} 的成员使用 IM；不授予个人 IDE 配对资格。请申请人重新发送原消息。`;
   }
+  requestReceipt(r: AdmissionRequest): string {
+    const hasAdmin = this.state.admins.some(a => a.accountId === r.principal.accountId
+      && a.channel === r.principal.channel && a.providerId === r.principal.providerId);
+    return copyableChoices([
+      `尚未获准使用 Gateway。准入申请已登记（${r.id}）。原消息未提交，获准后请重新发送。`,
+      hasAdmin ? "可联系准入审批管理员处理，也可在本机管理页「待审批」处理。"
+        : "这个机器人尚未登记准入审批管理员，请联系 Gateway 管理者在本机管理页「待审批」处理。"
+    ].join("\n"), [
+      { label: hasAdmin ? "在当前聊天查看申请（管理员可处理）" : "在当前聊天查看本人申请", value: "/access" },
+      ...(hasAdmin ? [{ label: "管理员在机器人私聊查看全部申请", value: "/access all" }] : [])
+    ]);
+  }
   notice(r: AdmissionRequest, all = false): ChannelActionCard {
     const suffix = all ? " --all" : "";
     const body = `渠道账号：${r.principal.accountId}\n用户：${r.principal.actorId}\n来源${r.kind === "group" ? "群聊" : "私聊"}：${r.conversationId}\n用户准入包含 IM 使用和本人 IDE 浏览器配对资格；不含管理员权限。整个群聊准入只允许 IM，覆盖其他群成员。`;
@@ -134,7 +146,7 @@ export class AdmissionService {
         style: c.choice === "deny" ? "danger" : "default" })) });
   }
   private personalStatus(p: ChannelPrincipal, conversationId: string, kind: "direct" | "group"): string {
-    const admitted = this.options.allowed(p.accountId, p.actorId, conversationId);
+    const admitted = this.options.allowed(p.accountId, p.actorId, conversationId, p.channel);
     const status = this.options.accessStatus?.(p, conversationId);
     const sources = status ? [status.personal ? "个人授权" : "", kind === "group" && status.conversation ? "本群授权" : ""].filter(Boolean) : [];
     return ["本人在当前聊天的权限", `IM 准入：${admitted ? "已获准" : "未获准"}`,
@@ -156,12 +168,19 @@ export class AdmissionService {
     const parts = arg.trim().split(/\s+/).filter(Boolean);
     if (parts[0] === "identity" && parts.length === 1) {
       this.observe(p, conversationId, kind);
-      return `准入审批身份：${p.actorId}\n渠道账号：${p.accountId}\n${this.isAdmin(p) ? "已登记为本渠道准入审批管理员。/access 查看当前聊天；在机器人私聊发送 /access all 查看本渠道申请。" : "尚未登记为准入审批管理员。请在本机 Gateway「待审批 → 远程准入管理员」选中此身份登记一次；以后可在钉钉处理，无需访问本机页面。"}`;
+      const identity = `准入审批身份：${p.actorId}\n渠道账号：${p.accountId}`;
+      if (!this.isAdmin(p)) return `${identity}\n尚未登记为准入审批管理员。请在本机 Gateway「待审批 → 远程准入管理员」选中此身份登记一次；以后可在钉钉处理，无需访问本机页面。`;
+      return copyableChoices(`${identity}\n已登记为本渠道准入审批管理员。`, [
+        { label: "查看当前聊天申请", value: "/access" },
+        { label: "在机器人私聊查看全部申请", value: "/access all" }
+      ]);
     }
     const admin = this.isAdmin(p), all = parts[0] === "all" || parts.includes("--all");
     if (all) {
       if (!admin) throw Error("仅准入审批管理员可以查看全部申请。");
-      if (kind !== "direct") throw Error("跨聊天准入管理仅限机器人私聊，请在私聊发送 /access all。");
+      if (kind !== "direct") throw Error(copyableChoices("跨聊天准入管理仅限机器人私聊。", [
+        { label: "在机器人私聊查看全部申请", value: "/access all" }
+      ]));
     }
     const inScope = (r: AdmissionRequest) => this.inCommandScope(r, p, conversationId, kind, admin, all);
     if (!parts.length || parts.length === 1 && ["list", "all"].includes(parts[0])) {
@@ -170,7 +189,7 @@ export class AdmissionService {
         all ? "本渠道全部待处理申请（管理员私聊）" : admin ? "当前聊天待处理申请" : "本人在当前聊天的申请",
         ...(rows.length ? rows.slice(0, DEFAULT_COMMAND_LIST_SIZE).map(r => `${r.principal.actorId} · ${r.kind === "group" ? "群聊" : "私聊"} ${r.conversationId}\n${r.phase === "applying" ? `申请 ${r.id}：上次授权结果未确认，请在本机核对。` : copyBlock(`/access show ${r.id}${suffix}`)}`) : ["暂无待处理申请。"]),
         ...(rows.length > DEFAULT_COMMAND_LIST_SIZE ? [`显示前 ${DEFAULT_COMMAND_LIST_SIZE} 条，共 ${rows.length} 条申请；处理后再查看。`] : []),
-        ...(admin && !all ? ["跨聊天管理请在机器人私聊发送 /access all。"] : [])].join("\n\n");
+        ...(admin && !all ? [`管理员在机器人私聊查看全部申请\n\n${copyBlock("/access all")}`] : [])].join("\n\n");
     }
     const detail = parts[0] === "show", decision = ["actor", "conversation", "deny"].includes(parts[0]);
     const count = detail ? 2 : 3;

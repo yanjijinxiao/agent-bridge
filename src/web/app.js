@@ -644,7 +644,7 @@ function renderAuthorizationState(account) {
   const identity = accountAccessIdentity(account);
   const authorized = account.pairedSenderIds.length > 0;
   const pending = (identity.actorId || identity.conversationId)
-    && !account.pairedSenderIds.includes(identity.actorId)
+    && !(account.lastActiveActorPaired ?? account.pairedSenderIds.includes(identity.actorId))
     && !account.pairedSenderIds.includes(identity.conversationId);
   const sections = [];
   if (pending) sections.push(renderPendingAuthorization(account, identity, authorized));
@@ -2212,12 +2212,12 @@ function authorizedConversationId(account) {
   const authorizedActor = account.lastAuthorizedActorId || account.lastAuthorizedSenderId;
   if (account.lastAuthorizedSenderId && (
     account.pairedSenderIds.includes(account.lastAuthorizedSenderId)
-    || (authorizedActor && account.pairedSenderIds.includes(authorizedActor))
+    || (account.lastAuthorizedActorPaired ?? (authorizedActor && account.pairedSenderIds.includes(authorizedActor)))
   )) return account.lastAuthorizedSenderId;
   const activeActor = account.lastActiveActorId || account.lastActiveSenderId;
   if (account.lastActiveSenderId && (
     account.pairedSenderIds.includes(account.lastActiveSenderId)
-    || (activeActor && account.pairedSenderIds.includes(activeActor))
+    || (account.lastActiveActorPaired ?? (activeActor && account.pairedSenderIds.includes(activeActor)))
   )) return account.lastActiveSenderId;
   // Personal admission and a group reply route are different identities.
   // Only Weixin's direct-chat transport uses the actor as the conversation.

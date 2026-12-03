@@ -1,4 +1,5 @@
 import { bindingMember, bindingRecipient } from "../channels/conversation-binding.js";
+import { admissionActorSpellings } from "../channels/admission-identity.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -244,17 +245,22 @@ export class RuntimeStateStore {
   /** Account-local durable workspaces, separate from credentials and registered projects. */
   get standaloneWorkspacesDir(): string { return path.join(path.dirname(this.paths.statePath), "workspaces", "standalone"); }
 
-  roleFor(conversationId: string, actorId: string): "viewer" | "participant" | "controller" | undefined {
+  roleFor(conversationId: string, actorId: string, channel?: string): "viewer" | "participant" | "controller" | undefined {
     const roles = this.state.conversationRoles[bindingRecipient(conversationId)];
-    return roles && Object.hasOwn(roles, actorId) ? roles[actorId] : undefined;
+    if (!roles) return undefined;
+    const values = admissionActorSpellings(channel, actorId).filter(id => Object.hasOwn(roles, id)).map(id => roles[id]);
+    // A historical explicit restriction must still win over the controller
+    // default when an imported staff ID matches the new personal ACL.
+    return (["viewer", "participant", "controller"] as const).find(role => values.includes(role));
   }
 
-  setRole(conversationId: string, actorId: string, role: "viewer" | "participant" | "controller"): void {
+  setRole(conversationId: string, actorId: string, role: "viewer" | "participant" | "controller", channel?: string): void {
     conversationId = bindingRecipient(conversationId);
     if (!Object.hasOwn(this.state.conversationRoles, conversationId)) {
       Object.defineProperty(this.state.conversationRoles, conversationId, { value: {}, enumerable: true, writable: true, configurable: true });
     }
     const roles = this.state.conversationRoles[conversationId];
+    for (const spelling of admissionActorSpellings(channel, actorId)) delete roles[spelling];
     Object.defineProperty(roles, actorId, { value: role, enumerable: true, configurable: true, writable: true });
     this.save();
   }

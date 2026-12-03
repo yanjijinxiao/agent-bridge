@@ -308,7 +308,7 @@ export class BridgeService {
     // Durable personal admission is the authority, including at the final
     // native-write fence. Never resurrect an externally revoked cached grant.
     this.options.stateStore.refresh();
-    return new AccessController({ allowedSenderIds: this.options.config.allowedSenderIds,
+    return new AccessController({ channel: this.channel.channel, allowedSenderIds: this.options.config.allowedSenderIds,
       pairedSenderIds: this.options.stateStore.listPairedSenderIds() });
   }
   private readonly buffers: PromptBuffer;
@@ -628,7 +628,7 @@ export class BridgeService {
   }
 
   private role(conversationId: string, actorId = this.actor.getStore() ?? conversationId): SessionRole {
-    return this.options.stateStore.roleFor(conversationId, actorId)
+    return this.options.stateStore.roleFor(conversationId, actorId, this.channel.channel)
       ?? (this.access.isAllowed(actorId) ? "controller" : this.options.stateStore.roleFor(conversationId, "*") ?? "participant");
   }
 
@@ -689,7 +689,7 @@ export class BridgeService {
       if (principal && this.options.admission) {
         try {
           const request = this.options.admission.observe(principal, bindingRecipient(replyTargetId), message.conversationKind as "direct" | "group");
-          await this.reply(replyTargetId, `尚未获准使用 Gateway。准入申请已登记（${request.id}），请联系准入审批管理员在当前聊天发送 /access，或在机器人私聊发送 /access all 处理；也可在本机管理页「待审批」处理。原消息未提交；获准后请重新发送。`);
+          await this.reply(replyTargetId, this.options.admission.requestReceipt(request));
         } catch (error) { await this.reply(replyTargetId, `准入申请未能登记：${error instanceof Error ? error.message : String(error)}。原消息未提交，请管理员检查。`); }
         return;
       }
@@ -2556,7 +2556,7 @@ export class BridgeService {
         await this.reply(senderId, "用法：/role <用户ID|*> <viewer|participant|controller>");
         return;
       }
-      this.options.stateStore.setRole(senderId, target, role as SessionRole);
+      this.options.stateStore.setRole(senderId, target, role as SessionRole, this.channel.channel);
       await this.reply(senderId, "已设置 " + target + " 的权限为 " + role + "。");
       return;
     }
@@ -2897,7 +2897,7 @@ export class BridgeService {
         if (!this.hasAccess(receipt.actorId, receipt.conversationId)) {
           throw new Error("Queued origin access was revoked; native item preserved");
         }
-        const currentRole = this.options.stateStore.roleFor(receipt.conversationId, receipt.actorId)
+        const currentRole = this.options.stateStore.roleFor(receipt.conversationId, receipt.actorId, this.channel.channel)
           ?? (this.access.isAllowed(receipt.actorId) ? "controller" : this.options.stateStore.roleFor(receipt.conversationId, "*") ?? "participant");
         if (!roleAllows(currentRole, "participant")) {
           throw new Error("Queued origin role was revoked; native item preserved");
@@ -4094,14 +4094,16 @@ export class BridgeService {
   }
 
   allowSender(senderId: string): void {
-    this.options.stateStore.refresh();
-    this.options.stateStore.setPairedSenderIds([...this.options.stateStore.listPairedSenderIds(), senderId]);
+    const access = this.access;
+    access.allow(senderId);
+    this.options.stateStore.setPairedSenderIds(access.listPairedSenderIds());
   }
 
   removeSender(senderId: string): void {
-    this.options.stateStore.refresh();
-    if (this.options.config.allowedSenderIds.includes(senderId)) throw new Error("此身份还在固定准入配置 allowedSenderIds 中；请先从该配置移除，再撤销个人准入。");
-    this.options.stateStore.setPairedSenderIds(this.options.stateStore.listPairedSenderIds().filter(id => id !== senderId));
+    const access = this.access;
+    if (access.isConfigured(senderId)) throw new Error("此身份还在固定准入配置 allowedSenderIds 中；请先从该配置移除，再撤销个人准入。");
+    access.remove(senderId);
+    this.options.stateStore.setPairedSenderIds(access.listPairedSenderIds());
   }
 
   listAllowedSenders(): string[] {

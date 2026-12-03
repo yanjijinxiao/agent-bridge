@@ -67,6 +67,23 @@ test("personal grant provenance survives restart and a durable revocation epoch 
   assert.equal(fs.statSync(path.join(f.root, "ide/access-revisions.json")).mode & 0o777, 0o600);
 });
 
+test("personal subjects honor the highest existing revocation epoch across staff ID spellings", t => {
+  const f = fixture(t);
+  const options = { ...f.options, allowedPersonal: () => true };
+  const revisions = [{ actorId: "wb000123", epoch: 3 }, { actorId: "WB000123", epoch: 1 }]
+    .map(({ actorId, epoch }) => ({ principal: { ...owner, actorId }, basis: "im-personal" as const, epoch }));
+  fs.mkdirSync(path.join(f.root, "ide"), { recursive: true });
+  fs.writeFileSync(path.join(f.root, "ide/access-revisions.json"), JSON.stringify({ version: 1, revisions }));
+  const service = new IDEApprovalService(options);
+  assert.equal(service.isSubjectAllowed(revisions[1]), false);
+  const current = service.personalSubject("account", "Wb000123");
+  assert.equal(current.epoch, 3);
+  service.revokePersonalAccess("account", "wB000123");
+  const restarted = new IDEApprovalService(options);
+  assert.equal(restarted.isSubjectAllowed(current), false);
+  assert.equal(restarted.personalSubject("account", "wb000123").epoch, 4);
+});
+
 test("personal admission does not depend on the legacy list, but unreadable revocation state fails closed without overwriting", t => {
   const f = fixture(t); f.allow();
   fs.mkdirSync(path.join(f.root, "ide"), { recursive: true }); fs.writeFileSync(path.join(f.root, "ide/approvers.json"), "broken legacy");

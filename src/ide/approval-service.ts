@@ -1,4 +1,5 @@
 import { writeJsonFile } from "../state/json-store.js";
+import { admissionActorSpellings } from "../channels/admission-identity.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -73,7 +74,12 @@ export class IDEApprovalService {
     return this.accounts().some(a => a.accountId === principal.accountId && a.channel === principal.channel && a.providerId === principal.providerId);
   }
   private subjectKey(principal: IDEApprover, basis: IDEAccessSubject["basis"]) { return JSON.stringify([key(principal), basis]); }
-  private epoch(principal: IDEApprover, basis: IDEAccessSubject["basis"]) { return this.epochs.get(this.subjectKey(principal, basis))?.epoch ?? 0; }
+  private epoch(principal: IDEApprover, basis: IDEAccessSubject["basis"]) {
+    // Old releases stored revocations under each spelling. Honor the newest
+    // fence, including after re-admission and restart, before issuing a cookie.
+    const ids = basis === "im-personal" ? admissionActorSpellings(principal.channel, principal.actorId) : [principal.actorId];
+    return Math.max(...ids.map(actorId => this.epochs.get(this.subjectKey({ ...principal, actorId }, basis))?.epoch ?? 0));
+  }
   private subject(principal: IDEApprover): IDEAccessSubject {
     if (this.revisionsError) throw new Error(this.revisionsError);
     if (!this.validAccount(principal)) throw new Error("渠道账号已改变，请重新核对个人身份");

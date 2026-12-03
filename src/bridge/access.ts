@@ -1,4 +1,5 @@
 import { bindingRecipient } from "../channels/conversation-binding.js";
+import { admissionActorSpellings } from "../channels/admission-identity.js";
 
 export type AccessDecision =
   | { allowed: true; message: string }
@@ -26,6 +27,7 @@ export function requiredCommandRole(name: string, arg = ""): SessionRole {
 }
 
 export type AccessControllerOptions = {
+  channel?: string;
   allowedSenderIds?: string[];
   pairedSenderIds?: string[];
 };
@@ -34,13 +36,25 @@ export class AccessController {
   private readonly configuredAllowlist: Set<string>;
   private readonly pairedSenderIds: Set<string>;
 
-  constructor(options: AccessControllerOptions = {}) {
+  constructor(private readonly options: AccessControllerOptions = {}) {
     this.configuredAllowlist = new Set(options.allowedSenderIds ?? []);
     this.pairedSenderIds = new Set(options.pairedSenderIds ?? []);
   }
 
   isAllowed(senderId: string): boolean {
-    return this.configuredAllowlist.has(senderId) || this.pairedSenderIds.has(senderId);
+    return this.isConfigured(senderId) || this.isPaired(senderId);
+  }
+
+  isConversationAllowed(id: string): boolean {
+    return this.configuredAllowlist.has(id) || this.pairedSenderIds.has(id);
+  }
+
+  isPaired(id: string): boolean {
+    return admissionActorSpellings(this.options.channel, id).some(key => this.pairedSenderIds.has(key));
+  }
+
+  isConfigured(id: string): boolean {
+    return admissionActorSpellings(this.options.channel, id).some(key => this.configuredAllowlist.has(key));
   }
 
   requireAccess(senderId: string, conversationId: string = senderId): AccessDecision {
@@ -48,7 +62,7 @@ export class AccessController {
     // the individual actor must be allowed; card callbacks never inherit authority
     // merely because their reply target is a chat.
     conversationId = bindingRecipient(conversationId);
-    if (this.isAllowed(senderId) || this.isAllowed(conversationId)) {
+    if (this.isAllowed(senderId) || this.isConversationAllowed(conversationId)) {
       return { allowed: true, message: "sender is allowed" };
     }
 
@@ -59,12 +73,14 @@ export class AccessController {
   }
 
   allow(senderId: string): void {
-    this.pairedSenderIds.add(senderId);
+    if (!this.isPaired(senderId)) this.pairedSenderIds.add(senderId);
   }
 
   remove(senderId: string): void {
-    this.pairedSenderIds.delete(senderId);
-    this.configuredAllowlist.delete(senderId);
+    for (const id of admissionActorSpellings(this.options.channel, senderId)) {
+      this.pairedSenderIds.delete(id);
+      this.configuredAllowlist.delete(id);
+    }
   }
 
   listPairedSenderIds(): string[] {

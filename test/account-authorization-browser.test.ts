@@ -94,6 +94,13 @@ test("already allowed actors or conversations do not show a redundant pending re
   }
 });
 
+test("employee spelling already admitted by the server has no second grant button", () => {
+  const page = harness({ channel: "dingtalk", lastActiveActorId: "WB000123",
+    lastActiveActorPaired: true, pairedSenderIds: ["wb000123"] }).render();
+  assert.match(page, /已有访问授权/);
+  assert.doesNotMatch(page, /data-account-action="allow"/);
+});
+
 test("group channels never present a conversation ID as an unknown actor", () => {
   for (const channel of ["dingtalk", "feishu", "wecom"]) {
     const page = harness({ channel, lastActiveActorId: "" }).render();

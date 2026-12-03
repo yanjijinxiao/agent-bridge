@@ -8155,7 +8155,7 @@
         2370,
         2383
       ],
-      "contract": "真实个人和会话准入分离；个人默认controller、群默认participant，显式角色覆盖。",
+      "contract": "真实个人和会话准入分离；个人默认controller、群默认participant，显式角色覆盖。钉钉 WB/AI 前缀加数字的个人工号忽略前缀大小写，保留前导零。准入、显式会话角色与个人 IDE 撤权覆盖旧写法；群和其他渠道标识精确匹配。",
       "implementationReview": "pending",
       "cases": [
         {
@@ -8163,6 +8163,18 @@
           "scenario": "群ID不当actor，未经准入不下载或提交",
           "status": "partial",
           "tests": [
+            {
+              "file": "test/access.test.ts",
+              "name": "DingTalk staff grants preserve digits, match prefix case and never fold group routes or opaque IDs"
+            },
+            {
+              "file": "test/admission.test.ts",
+              "name": "existing DingTalk staff grants admit callbacks, retire pending tickets, retain role restrictions and revoke every spelling together"
+            },
+            {
+              "file": "test/ide-approval.test.ts",
+              "name": "personal subjects honor the highest existing revocation epoch across staff ID spellings"
+            },
             {
               "file": "test/inbound-references.test.ts",
               "name": "Bridge checks actor ACL before reference reads/downloads and stages quoted files for the selected remote backend"
@@ -8269,7 +8281,7 @@
         2762,
         2765
       ],
-      "contract": "独立管理员按机器人/个人身份核验；/access默认本人及当前聊天，管理员跨聊天管理仅限私聊显式/access all，详情/决定/旧卡片复用范围校验；准入成功不重放旧请求。",
+      "contract": "独立管理员按机器人/个人身份核验；/access默认本人及当前聊天，管理员跨聊天管理仅限私聊显式/access all，详情/决定/旧卡片复用范围校验；准入成功不重放旧请求。申请回执提供独立命令复制框；本机器人未登记管理员时指向本机管理页。",
       "implementationReview": "pending",
       "cases": [
         {

@@ -7,6 +7,7 @@ import { AdmissionService, admissionPrincipal } from "../src/bridge/admission.js
 import { BridgeService } from "../src/bridge/service.js";
 import { createChannelClient, TEXT_CAPABILITIES } from "../src/channels/client.js";
 import { parseChannelActionValue } from "../src/channels/action-card.js";
+import { copyBlock } from "../src/channels/copyable.js";
 import { defaultConfig } from "../src/state/config.js";
 import { resolveStatePaths } from "../src/state/paths.js";
 import { RuntimeStateStore } from "../src/state/runtime-state.js";
@@ -125,16 +126,36 @@ test("real Bridge routes unbound IM requests/decisions before session gating, pr
   t.after(() => bridge.suspendUserInputs()); let next = 0;
   const send = (text: string, actor = "owner", kind: "group" | "direct" | undefined = "group", conversation = "room") => bridge.handleMessage({ id: String(++next), senderId: actor, replyTargetId: conversation, conversationKind: kind, text, attachments: [], raw: {} });
   await send("ordinary original task", "new-person"); assert.match(texts.at(-1)!, /申请已登记/);
+  const initialReceipt = texts.at(-1)!;
+  assert.ok(initialReceipt.includes(copyBlock("/access")));
+  assert.match(initialReceipt, /尚未登记准入审批管理员/);
+  assert.ok(!initialReceipt.includes("/access all"));
   const r = f.service.snapshot().requests[0];
   await send(`/access show ${r.id}`); assert.match(texts.at(-1)!, /不在当前可查看范围/); assert.equal(cards.length, 0);
   await send("/access identity"); const candidate = f.service.snapshot().candidates.find(r => r.principal.actorId === "owner")!;
   f.service.setAdmin(candidate.id, candidate.version);
+  await send("ordinary follow-up", "new-person");
+  assert.ok(texts.at(-1)!.includes(copyBlock("/access")));
+  assert.ok(texts.at(-1)!.includes(copyBlock("/access all")));
+  await send("/access", "new-person");
+  assert.ok(!texts.at(-1)!.includes("/access all"));
+  await send("/access"); assert.ok(texts.at(-1)!.includes(copyBlock("/access all")));
   await send(`/access show ${r.id}`); assert.equal(cards.length, 1);
   const action = parseChannelActionValue(cards[0].actionGroups[0][0].value)!;
   await send(`/access ${action.arg}`, "stranger"); assert.deepEqual(f.grants, []);
   await send(`/access ${action.arg}`); assert.deepEqual(f.grants, [["account", "new-person"]]);
   assert.equal(store.listSessions().length, 0); assert.deepEqual(mutations, []);
   await bridge.handleMessage({ id: String(++next), senderId: "owner", replyTargetId: "room", text: "/access", attachments: [], raw: {} }); assert.match(texts.at(-1)!, /无法核验/);
+});
+
+test("admission receipt routes applicants to local management when only another provider has an administrator", t => {
+  const f = fixture(t);
+  f.enroll();
+  const r = f.service.observe({ ...owner, accountId: "other", providerId: "robot2" }, "other-room", "group");
+  const receipt = f.service.requestReceipt(r);
+  assert.ok(receipt.includes(copyBlock("/access")));
+  assert.ok(!receipt.includes("/access all"));
+  assert.match(receipt, /本机管理页/);
 });
 
 test("real HTTP and IM share the same ticket/ACL; stale token has no effect and local admin enrollment is mutation protected", async t => {
@@ -183,6 +204,42 @@ test("an account manager admission decision updates the one existing ACL across 
   saveAccount(paths, { channel: "dingtalk", accountId: "account", clientId: "robot", clientSecret: "synthetic", savedAt: new Date().toISOString() });
   const replacement = new AccountManager({ paths }); t.after(() => replacement.stopAll());
   assert.equal(replacement.admission.isAdmin(owner), false, "same ID/provider must not revive a deleted account's administrative privilege");
+});
+
+test("existing DingTalk staff grants admit callbacks, retire pending tickets, retain role restrictions and revoke every spelling together", async t => {
+  const { AccountManager } = await import("../src/server/account-manager.js");
+  const { saveAccount } = await import("../src/weixin/accounts.js");
+  const { accountStatePaths } = await import("../src/state/paths.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-staff-admission-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = resolveStatePaths(root);
+  saveAccount(paths, { channel: "dingtalk", accountId: "account", clientId: "robot", clientSecret: "fixture", savedAt: new Date().toISOString() });
+  const store = new RuntimeStateStore(accountStatePaths(paths, "account"));
+  const manager = new AccountManager({ paths }); t.after(() => manager.stopAll());
+  const employee = { ...owner, actorId: "WB000123" };
+  const ticket = manager.admission.observe(employee, "cidGroup", "group");
+  // Rows and epochs may predate the case-insensitive comparison.
+  store.setPairedSenderIds(["wb000123", "Wb000123"]);
+  store.setRole("cidGroup", "wb000123", "viewer");
+  store.setRole("cidGroup", "Wb000123", "controller");
+  assert.equal(store.roleFor("cidGroup", employee.actorId, "dingtalk"), "viewer");
+  store.setRole("cidGroup", employee.actorId, "participant", "dingtalk");
+  assert.equal(store.roleFor("cidGroup", "wb000123", "dingtalk"), "participant");
+  store.rememberChannelIdentity(employee.actorId, "cidGroup", true);
+  assert.equal(manager.listAccounts()[0].lastActiveActorPaired, true);
+  assert.equal(manager.admission.snapshot().requests.some(r => r.id === ticket.id), false);
+  const status = String(manager.admission.command(employee, "cidGroup", "group", ""));
+  assert.match(status, /IM 准入：已获准/); assert.match(status, /Web IDE 配对资格：已获准/);
+  assert.equal(manager.admission.isAdmin(employee), false);
+  const subject = manager.ideApprovals.personalSubject("account", employee.actorId);
+  manager.removeSender("account", "wB000123");
+  store.refresh(); assert.deepEqual(store.listPairedSenderIds(), []);
+  assert.equal(manager.ideApprovals.isSubjectAllowed(subject), false);
+  manager.allowSender("account", "wb000123"); manager.allowSender("account", employee.actorId);
+  store.refresh(); assert.deepEqual(store.listPairedSenderIds(), ["wb000123"]);
+  const restart = new AccountManager({ paths }); t.after(() => restart.stopAll());
+  assert.equal(restart.ideApprovals.isSubjectAllowed(subject), false);
+  assert.equal(restart.ideApprovals.registrationStatus(employee), "allowed");
 });
 
 test("request floods are deduplicated and a single human cannot fill the global queue through many rooms", t => {
