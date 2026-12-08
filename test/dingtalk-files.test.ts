@@ -15,6 +15,7 @@ import { RuntimeStateStore } from "../src/state/runtime-state.js";
 import type { ChannelMessage } from "../src/channels/message.js";
 
 const token = "fake-access-token-never-log";
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+lmKoAAAAASUVORK5CYII=", "base64");
 const uploaded = { errcode: 0, media_id: "media-test" };
 const delivered = { processQueryKey: "query-test" };
 const sessionSecret = "fake-session-secret-never-log";
@@ -405,16 +406,81 @@ async function withMessage(
   }
 }
 
-test("DingTalk advertises only outbound file, and requires an established recipient", async (t) => {
+test("DingTalk advertises outbound image and file, and requires an established recipient", async (t) => {
   const { file } = fixture(t);
   const { transport, calls } = transportFixture();
   const { adapter } = adapterFixture(transport);
   assert.deepEqual(adapter.client.capabilities.outbound, {
-    image: "not-implemented", file: "available", audio: "not-implemented", video: "not-implemented"
+    image: "available", file: "available", audio: "not-implemented", video: "not-implemented"
   });
   await assert.rejects(adapter.client.sendMedia({ toUserId: "cid-unknown", path: file, kind: "file" }), /会话未知/);
+  await assert.rejects(adapter.client.sendMedia({ toUserId: "cid-unknown", path: file, kind: "image" }), /会话未知/);
   await assert.rejects(async () => adapter.client.sendMedia({ toUserId: "cid-unknown", path: file, kind: "video" }), /outbound.video/);
   assert.equal(calls.length, 0);
+});
+
+test("DingTalk native image uses the verified private staff ID and never changes transport after an unknown receipt", async t => {
+  const file = path.join(fixture(t).root, "chart.png");
+  fs.writeFileSync(file, png);
+  const { transport, calls } = transportFixture(async (_family, url) =>
+    new URL(url).pathname === "/media/upload" ? json(uploaded) : json({}));
+  const fx = adapterFixture(transport);
+  await withMessage(fx, async message => {
+    await assert.rejects(fx.adapter.client.sendMedia({ toUserId: message.replyTargetId!, kind: "image", path: file }), /回执/);
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url.pathname, "/v1.0/robot/oToMessages/batchSend");
+  const body = JSON.parse(String(calls[1].init.body));
+  assert.deepEqual(body.userIds, ["staff-test"]);
+  assert.equal(body.msgKey, "sampleImageMsg");
+  assert.deepEqual(JSON.parse(body.msgParam), { photoURL: "media-test" });
+});
+
+test("DingTalk image rejects a webhook-only recipient before upload", async t => {
+  const { file } = fixture(t), { transport, calls } = transportFixture();
+  const fx = adapterFixture(transport);
+  await withMessage(fx, async message => {
+    await assert.rejects(fx.adapter.client.sendMedia({ toUserId: message.replyTargetId!, kind: "image", path: file }), /员工 ID/);
+  }, { senderStaffId: "" });
+  assert.equal(calls.length, 0);
+});
+
+test("two PNG actions in one Gateway result reach the original DingTalk group as two native images", async t => {
+  const { root } = fixture(t);
+  const paths = ["before-after.png", "warning-flow.png"].map(name => path.join(root, name));
+  for (const p of paths) fs.writeFileSync(p, png);
+  let count = 0;
+  const { transport, calls } = transportFixture(async (_family, url) => new URL(url).pathname === "/media/upload"
+    ? json({ errcode: 0, media_id: `media-${++count}` }) : json({ processQueryKey: `ack-${count}` }));
+  const fx = adapterFixture(transport);
+  const store = new RuntimeStateStore(resolveStatePaths(path.join(root, "state")));
+  store.createProject("Images", root);
+  store.createSession("cid-group", root);
+  const receipts: string[] = [];
+  const service = new BridgeService({ channel: fx.adapter.client, stateStore: store,
+    config: { ...defaultConfig(root), allowedSenderIds: ["staff-test"], streamReplies: false },
+    onOutboundMessage: msg => { if (msg.attachments?.some(a => a.kind === "image")) receipts.push(msg.id); },
+    runner: {
+      async listProjects() { return { backend: "app-server", projects: [] }; }, async listThreads() { return []; },
+      async run() { return { raw: "", threadId: "thread-test", text: ["```codex-im-gateway-actions",
+        JSON.stringify({ send: paths.map(p => ({ type: "image", path: p })) }), "```"].join("\n") }; }, async stop() {}
+    } as never });
+  await withMessage(fx, msg => service.handleMessage(msg), { conversationType: "2", conversationId: "cid-group" });
+  assert.equal(calls.length, 4);
+  for (const [i, p] of paths.entries()) {
+    const upload = calls[2 * i], send = calls[2 * i + 1];
+    assert.equal(upload.url.searchParams.get("type"), "image");
+    const part = (await new Request(upload.url, upload.init).formData()).get("media") as File;
+    assert.equal(part.name, path.basename(p));
+    assert.equal(part.type, "image/png");
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), png);
+    assert.equal(send.url.pathname, "/v1.0/robot/groupMessages/send");
+    const body = JSON.parse(String(send.init.body));
+    assert.equal(body.openConversationId, "cid-group");
+    assert.equal(body.msgKey, "sampleImageMsg");
+    assert.deepEqual(JSON.parse(body.msgParam), { photoURL: `media-${i + 1}` });
+  }
+  assert.deepEqual(receipts, ["ack-1", "ack-2"]);
 });
 
 test("file routing uses established private staff ID even when the conversation has a cid prefix and webhook expired", async (t) => {

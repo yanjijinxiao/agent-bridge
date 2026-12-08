@@ -7,6 +7,7 @@ import { PinnedNetworkLifecycleTransport } from "./network-family.js";
 
 // A bounded Gateway upload budget, not a promise that every tenant/type is accepted.
 export const DINGTALK_MAX_OUTBOUND_FILE_BYTES = 20 * 1024 * 1024;
+const imageContentTypes: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp" };
 
 export type DingTalkProactiveFileTarget =
   | { readonly type: "group"; readonly conversationId: string }
@@ -21,6 +22,7 @@ export type DingTalkFileTarget = DingTalkProactiveFileTarget | {
 
 type FileSendInput = {
   readonly path: string;
+  readonly kind?: "file" | "image";
   readonly robotCode: string;
   readonly target: DingTalkFileTarget;
   readonly lifecycleId: string;
@@ -37,7 +39,12 @@ export class DingTalkFileClient {
   ) {}
 
   async send(input: FileSendInput): Promise<{ messageId: string }> {
-    this.resolveRoute(input.target); // Fail before reading/uploading when there is no usable destination.
+    const kind = input.kind ?? "file";
+    // sampleImageMsg is an OpenAPI template. Even with a fresh webhook, an
+    // inline image needs the verified group ID or staff ID from that conversation.
+    const target = kind === "image" && input.target.type === "session" ? input.target.proactiveTarget : input.target;
+    if (!target) throw new Error("钉钉图片发送缺少已确认的群 ID 或员工 ID，可要求将图片作为普通文件发送");
+    this.resolveRoute(target); // Fail before reading/uploading when there is no usable destination.
     if (!input.robotCode.trim()) throw new Error("钉钉文件接收目标不完整，请重新向机器人发送一条消息");
     const bytes = await readLocalFile(input.path, this.maxBytes);
     const fileName = path.basename(input.path);
@@ -54,9 +61,10 @@ export class DingTalkFileClient {
 
     const uploadUrl = new URL("https://oapi.dingtalk.com/media/upload");
     uploadUrl.searchParams.set("access_token", accessToken);
-    uploadUrl.searchParams.set("type", "file");
+    uploadUrl.searchParams.set("type", kind);
     const form = new FormData();
-    form.append("media", new Blob([bytes], { type: "application/octet-stream" }), fileName);
+    const contentType = kind === "image" && Object.hasOwn(imageContentTypes, extension) ? imageContentTypes[extension] : "application/octet-stream";
+    form.append("media", new Blob([bytes], { type: contentType }), fileName);
     // The pinned HTTPS transport accepts bytes, not FormData. Let the runtime
     // encode multipart boundaries and filenames, then pass its exact bytes/headers.
     const multipart = new Request(uploadUrl, { method: "POST", body: form });
@@ -75,7 +83,7 @@ export class DingTalkFileClient {
     const file = { mediaId: uploaded.media_id, fileName, fileType };
     // Upload can take time: re-check expiry before the first delivery attempt.
     // Never switch endpoints after an uncertain delivery (timeout/missing ack).
-    const route = this.resolveRoute(input.target);
+    const route = this.resolveRoute(target);
     if (route.type === "session") {
       const result = await this.request(input.lifecycleId, new URL(route.webhookUrl), {
         method: "POST",
@@ -103,8 +111,8 @@ export class DingTalkFileClient {
       headers: { "Content-Type": "application/json", "x-acs-dingtalk-access-token": accessToken },
       body: JSON.stringify({
         robotCode: input.robotCode,
-        msgKey: "sampleFile",
-        msgParam: JSON.stringify(file),
+        msgKey: kind === "image" ? "sampleImageMsg" : "sampleFile",
+        msgParam: JSON.stringify(kind === "image" ? { photoURL: uploaded.media_id } : file),
         ...(group ? { openConversationId: recipient } : { userIds: [recipient] })
       })
     }, "发送", accessToken);
@@ -168,7 +176,7 @@ export class DingTalkFileClient {
     if (!response.ok || failedCode !== undefined || body.success === false) {
       const code = safeErrorCode(failedCode, [accessToken, url.searchParams.get("session")]);
       if (phase === "发送" && code === "chatbotId.notAllow.sendOTO") {
-        throw new Error("钉钉拒绝机器人主动私聊发送（code chatbotId.notAllow.sendOTO）。请重新向机器人发一条消息后再要求发送文件，以使用当前会话回复；长期主动推送需检查开发者后台的机器人启用/发布状态及主动单聊能力。这不是文件格式错误。");
+        throw new Error("钉钉拒绝机器人主动私聊发送（code chatbotId.notAllow.sendOTO）。请检查机器人主动单聊权限，或重新向机器人发一条消息并要求以普通文件附件回复。");
       }
       throw new Error(`钉钉文件${phase}失败（HTTP ${response.status}${code ? `，code ${code}` : ""}）；请检查机器人权限、接收范围及文件类型/大小限制`);
     }

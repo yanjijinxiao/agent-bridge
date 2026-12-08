@@ -12787,7 +12787,7 @@
           "implementation": [
             {
               "file": "src/channels/dingtalk-files.ts",
-              "sha256": "0369eb7fc3cfe8c29c8f28d78fd933e9ede746ba3dce32e49307aeb5bca3260f"
+              "sha256": "0e8eb5dd45d0374b780f6fec1bca44a62cebf3aeebb6ae053ba2b53551ba5abe"
             },
             {
               "file": "src/channels/outbound-media-file.ts",
@@ -12834,7 +12834,7 @@
           "implementation": [
             {
               "file": "src/channels/dingtalk-files.ts",
-              "sha256": "0369eb7fc3cfe8c29c8f28d78fd933e9ede746ba3dce32e49307aeb5bca3260f"
+              "sha256": "0e8eb5dd45d0374b780f6fec1bca44a62cebf3aeebb6ae053ba2b53551ba5abe"
             },
             {
               "file": "src/channels/feishu.ts",
@@ -13219,7 +13219,7 @@
             },
             {
               "file": "src/channels/dingtalk-files.ts",
-              "sha256": "0369eb7fc3cfe8c29c8f28d78fd933e9ede746ba3dce32e49307aeb5bca3260f"
+              "sha256": "0e8eb5dd45d0374b780f6fec1bca44a62cebf3aeebb6ae053ba2b53551ba5abe"
             },
             {
               "file": "src/channels/dingtalk-reply-context.ts",
@@ -13313,6 +13313,45 @@
             "scope": "e9ea62f增量：企微入站/SSH暂存/隔离npm发布与静态提示/IDE制品。对应修改点逐行及职责审查，未改函数以AST或文件SHA继承前轮证据，不声称本轮重新精读全库。",
             "report": "docs/audits/2026-11-03-completion/README.md"
           }
+        },
+        {
+          "id": "CHAN-03.11",
+          "scenario": "钉钉结果动作按请求形式发送图片或文件。一次回复的多张图各有原生图片回执，私聊和重启恢复使用原始收件人。",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/dingtalk-files.test.ts",
+              "name": "two PNG actions in one Gateway result reach the original DingTalk group as two native images"
+            },
+            {
+              "file": "test/dingtalk-files.test.ts",
+              "name": "DingTalk native image uses the verified private staff ID and never changes transport after an unknown receipt"
+            },
+            {
+              "file": "test/dingtalk-files.test.ts",
+              "name": "DingTalk image rejects a webhook-only recipient before upload"
+            },
+            {
+              "file": "test/dingtalk-file-restart.test.ts",
+              "name": "DingTalk image delivery restores confirmed private route after restart without a new inbound"
+            },
+            {
+              "file": "test/dingtalk-file-restart.test.ts",
+              "name": "DingTalk image delivery restores confirmed group route after restart without a new inbound"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/channels/dingtalk.ts",
+              "sha256": "537c35162c9f4b9a70ca08ca7a360582fd935e6d28807e24965fb001c54de7d2"
+            },
+            {
+              "file": "src/channels/dingtalk-files.ts",
+              "sha256": "0e8eb5dd45d0374b780f6fec1bca44a62cebf3aeebb6ae053ba2b53551ba5abe"
+            }
+          ],
+          "verifiedBoundary": "Bridge 与钉钉适配器实现在隔离传输下验证双图上传、模板载荷、群与单聊收件对象、重启恢复和不明回执。",
+          "remainingBoundary": "真实钉钉服务回执及客户端图片显示尚未验收。"
         }
       ]
     },

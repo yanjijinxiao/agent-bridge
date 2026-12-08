@@ -2,6 +2,10 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.5] - 2026-12-08
+
+- DingTalk can deliver generated images inline in the original group or direct chat. Each image receives its own delivery receipt. Images explicitly requested as files keep their filename and are sent as attachments.
+
 ## [0.7.4] - 2026-12-08
 
 - Final task cards keep the session’s registered project Web IDE link when a remote lookup times out or the relay reconnects. Opening the link still checks the current project and access permissions.

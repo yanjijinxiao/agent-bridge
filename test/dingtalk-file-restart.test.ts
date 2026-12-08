@@ -52,20 +52,27 @@ function fixture(t: TestContext) {
   return { root, file, bytes, calls, texts, adapter };
 }
 
-for (const type of ["1", "2"]) test(`DingTalk file delivery restores confirmed ${type === "1" ? "private" : "group"} route after restart without a new inbound`, async t => {
+for (const kind of ["file", "image"] as const)
+for (const type of ["1", "2"]) test(`DingTalk ${kind} delivery restores confirmed ${type === "1" ? "private" : "group"} route after restart without a new inbound`, async t => {
   const fx = fixture(t), first = fx.adapter();
   await first.receive(type);
   const saved = fs.readFileSync(path.join(fx.root, "card-routing.json"), "utf8");
   assert.ok(!saved.includes("ephemeral-secret") && !saved.includes("sessionWebhook"));
   const restored = fx.adapter(); // New adapter, empty AsyncLocalStorage and replyTargets, original disk only.
-  const receipt = await restored.a.client.sendMedia({ toUserId: "cid-original", path: fx.file, kind: "file" });
+  const file = kind === "file" ? fx.file : path.join(fx.root, "chart.png");
+  const bytes = kind === "file" ? fx.bytes : Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+lmKoAAAAASUVORK5CYII=", "base64");
+  if (kind === "image") fs.writeFileSync(file, bytes);
+  const receipt = await restored.a.client.sendMedia({ toUserId: "cid-original", path: file, kind });
   assert.equal(receipt.messageId, "confirmed");
   assert.equal(fx.calls.length, 2);
   const upload = (await new Request(fx.calls[0].url, fx.calls[0].init).formData()).get("media") as File;
-  assert.deepEqual(Buffer.from(await upload.arrayBuffer()), fx.bytes);
+  assert.deepEqual(Buffer.from(await upload.arrayBuffer()), bytes);
+  assert.equal(fx.calls[0].url.searchParams.get("type"), kind);
   assert.equal(fx.calls[1].url.pathname, type === "1" ? "/v1.0/robot/oToMessages/batchSend" : "/v1.0/robot/groupMessages/send");
   const body = JSON.parse(String(fx.calls[1].init.body));
   assert.equal(body.robotCode, "callback-robot");
+  assert.equal(body.msgKey, kind === "image" ? "sampleImageMsg" : "sampleFile");
+  if (kind === "image") assert.deepEqual(JSON.parse(body.msgParam), { photoURL: "test-media" });
   if (type === "1") assert.deepEqual(body.userIds, ["confirmed-staff"]);
   else assert.equal(body.openConversationId, "cid-original");
 });

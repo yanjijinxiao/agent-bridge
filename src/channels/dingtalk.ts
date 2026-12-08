@@ -200,7 +200,7 @@ export class DingTalkChannelAdapter implements ChannelAdapter, ChannelTextClient
       ...TEXT_CAPABILITIES, mentions: "available", mentionBatchSize: 50, actionCardMentions: "available",
       completionMentionCard: account.cardTemplateId?.trim() ? "available" : "not-configured",
       inbound: { ...NO_MEDIA, image: "available", file: "available" },
-      outbound: { ...NO_MEDIA, file: "available" },
+      outbound: { ...NO_MEDIA, image: "available", file: "available" },
       tableLayout: account.cardTemplateId ? "markdown" : "list",
       structuredCards: account.cardTemplateId ? "available" : "not-configured",
       progress: account.cardTemplateId ? "available" : "not-configured",
@@ -235,7 +235,7 @@ export class DingTalkChannelAdapter implements ChannelAdapter, ChannelTextClient
   }
 
   async sendMedia(input: ChannelMediaInput): Promise<{ messageId: string }> {
-    if (input.kind !== "file") throw new ChannelCapabilityError("dingtalk", `outbound.${input.kind}`, "not-implemented");
+    if (input.kind !== "file" && input.kind !== "image") throw new ChannelCapabilityError("dingtalk", `outbound.${input.kind}`, "not-implemented");
     // Do not infer private/group routing from a cid prefix or guess a staff ID.
     // Prefer replying to the incoming conversation over unsolicited OpenAPI sends.
     const context = this.replyTarget(input.toUserId, input.contextToken);
@@ -266,7 +266,7 @@ export class DingTalkChannelAdapter implements ChannelAdapter, ChannelTextClient
     const borrowedLifecycle = this.activeNetworkLifecycles.has(lifecycleId);
     try {
       return await this.fileClient.send({
-        path: input.path, target, robotCode, lifecycleId,
+        path: input.path, kind: input.kind, target, robotCode, lifecycleId,
         getAccessToken: () => this.accessToken()
       });
     } finally {
