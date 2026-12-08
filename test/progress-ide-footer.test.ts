@@ -143,7 +143,7 @@ test("standalone Bridge progress uses the current managed session and the termin
   const project = store.createProject("project", root), session = store.createSession("alice", root, "task", project.id);
   store.setStreamRepliesOverride("alice", true);
   const frames: string[] = [], final: string[] = [];
-  let lookupSession: string | undefined;
+  let lookupSession: string | undefined, finalLookups = 0, commandLookups = 0;
   const service = new BridgeService({ config: { ...defaultConfig(root), streamReplies: true, allowedSenderIds: ["alice"] }, stateStore: store,
     channel: createChannelClient("dingtalk", { ...TEXT_CAPABILITIES, progress: "available", turnStatusHeader: "available", progressFooter: "available" }, {
       async sendText() { return { messageId: "text" }; },
@@ -151,9 +151,11 @@ test("standalone Bridge progress uses the current managed session and the termin
       async updateTextStream(input) { (input.finalize ? final : frames).push(input.text); }
     }),
     ideProgressEntry: current => { lookupSession = current.id; return current.projectId ? first : undefined; },
-    ideEntry: () => first,
+    ideEntry: () => { commandLookups++; return undefined; },
+    ideFinalEntry: current => { assert.equal(current.id, session.id); finalLookups++; return first; },
     runner: { async run(input: { onProgress?: (text: string) => Promise<void> }) { await input.onProgress?.("编译检查进行中"); return { text: "完成", raw: "", threadId: "thread" }; }, async stop() {} } as never });
   await service.handleMessage({ id: "request", senderId: "alice", text: "检查代码", raw: {} });
   assert.equal(lookupSession, session.id); assert.ok(frames.some(text => text.endsWith(ideEntryLink(first))));
   assert.ok(final.at(-1)?.endsWith(ideEntryLink(first)));
+  assert.equal(finalLookups, 1); assert.equal(commandLookups, 0);
 });

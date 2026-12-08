@@ -1,4 +1,4 @@
-import { redactDiagnosticText } from "../runtime/diagnostics.js";
+import { diagnostic, redactDiagnosticText } from "../runtime/diagnostics.js";
 import { peerPrincipal } from "../peer/context.js";
 import { sessionHeadingContext } from "../channels/turn-status.js";
 import { bindingMember, bindingRecipient, allowsUnboundSession, memberBinding } from "../channels/conversation-binding.js";
@@ -42,7 +42,8 @@ import { ordersPromptInput, parseCommand } from "../bridge/channel-commands.js";
 import type { ChannelMessage } from "../channels/message.js";
 import { AccessController } from "../bridge/access.js";
 import { prepareTurnSubmission, TurnSubmission, TurnDeliveryError, TurnApplicationError } from "../bridge/turn-submission.js";
-import { CodexCommunicationError } from "../codex/communication-error.js";
+import { CodexCommunicationError, isCodexCommunicationFailure } from "../codex/communication-error.js";
+import { PeerConnectionError, PeerError } from "../peer/rpc.js";
 import { AppServerRequestMonitor, type NativeRequestMonitor } from "./app-server-request-monitor.js";
 import { InteractionRoutingJournal, type InteractionDestination, type InteractionRouteStatus } from "../bridge/interaction-routing.js";
 import { ThreadEventHub, type ThreadSubscription } from "./thread-event-hub.js";
@@ -405,7 +406,7 @@ export class AccountManager {
       allow: (accountId, target) => this.allowSender(accountId, target) });
     this.ide = new WorkspaceIDEManager({ root: options.paths.root, resolve: (accountId, sessionId) => this.ideWorkspace(accountId, sessionId),
       ...(options.peerRegistry ? { transport: new ConnectorIDEHostTransport(options.peerRegistry) } : {}),
-      refresh: (accountId, sessionId) => this.refreshIDEWorkspace(accountId, sessionId) });
+      refresh: (accountId, sessionId, registered) => this.refreshIDEWorkspace(accountId, sessionId, registered) });
     this.interactionRouting = new InteractionRoutingJournal(path.join(options.paths.runtimeDir, "interaction-routing.json"));
     this.sessionControls = new SessionControlJournal(path.join(options.paths.runtimeDir, "session-controls.json"));
     this.turnAudience = new TurnAudienceJournal(path.join(options.paths.runtimeDir, "turn-audience.json"));
@@ -439,9 +440,7 @@ export class AccountManager {
       },
       decorateFinal: async (sub, text) => {
         const [accountId, sessionId] = JSON.parse(sub.key) as string[];
-        let url: string | undefined;
-        try { url = (await this.ide.freshEntry(accountId, sessionId))?.url; } catch { /* Optional metadata fails closed. */ }
-        return withIDEEntry(text, url);
+        return withIDEEntry(text, await this.finalIDEUrl(accountId, sessionId));
       },
       onThreadState: (sub, state, previousPersistence) => {
         this.observeThreadMembership(sub.hostId, state);
@@ -779,6 +778,7 @@ export class AccountManager {
       admission: this.admission,
       ideProviderId: account.channel === "dingtalk" ? account.clientId : account.channel === "feishu" ? account.appId : account.botId ?? account.accountId,
       ideEntry: async session => (await this.ide.freshEntry(account.accountId, session.id))?.url,
+      ideFinalEntry: session => this.finalIDEUrl(account.accountId, session.id),
       ideProgressEntry: session => this.ide.entry(account.accountId, session.id, { presentationOnly: true })?.url,
       accountId: account.accountId,
       firstContact: account.channel === "dingtalk" ? account.firstContact : undefined,
@@ -1140,17 +1140,41 @@ export class AccountManager {
     } catch { return; }
   }
 
-  private async refreshIDEWorkspace(accountId: string, sessionId: string): Promise<IDEWorkspace | undefined> {
+  private async finalIDEUrl(accountId: string, sessionId: string): Promise<string | undefined> {
+    try { return (await this.ide.freshEntry(accountId, sessionId, { presentationOnly: true }))?.url; }
+    catch (error) {
+      const code = error instanceof PeerError || error instanceof CodexCommunicationError || error instanceof RuntimeError
+        ? error.code : "verification-failed";
+      diagnostic("ide.final-entry", { operationId: sessionId, status: "omitted", code }, "warn");
+      return undefined;
+    }
+  }
+
+  private async refreshIDEWorkspace(accountId: string, sessionId: string, registered?: IDEWorkspace): Promise<IDEWorkspace | undefined> {
     const store = this.storeFor(accountId), session = store.getSession(sessionId);
     if (!session || session.mode === "qa") return;
     const hostId = session.hostId ?? store.getProject(session.projectId ?? "")?.hostId ?? "local";
     if (!session.threadId || this.configProvider().codexBackend === "exec") return this.ideWorkspace(accountId, sessionId);
-    const state = await this.readMembership(session.threadId, hostId);
+    let state: CodexThreadState | undefined;
+    try {
+      state = await this.readMembership(session.threadId, hostId);
+      if (state.threadId !== session.threadId || state.internal) throw new Error("当前原生 session 不匹配");
+      state = await this.ideMembershipIdentity(state, hostId);
+    } catch (error) {
+      // A catalog timeout after observing a move must never revive the former project.
+      const reason = temporaryIDEReadFailure(error);
+      if (!reason || !registered?.projectId || registered.nativeThreadId !== session.threadId || registered.hostId !== hostId) throw error;
+      if (state && (state.persistence !== "active" || state.projectMembership !== "assigned" || !state.projectId
+        || state.projectId !== store.getProject(registered.projectId)?.sourceProjectId || state.cwd !== registered.workspace)) throw error;
+      diagnostic("ide.final-entry", { hostId, operationId: sessionId, method: state ? "project/list" : "thread/read", status: "registered", code: reason });
+      return registered;
+    }
     if (state.persistence === "archived" || state.persistence === "missing") return;
-    if (state.threadId !== session.threadId || state.internal || state.persistence !== "active" || !state.cwd
+    if (state.persistence !== "active" || !state.cwd
       || state.projectMembership === "unknown" || !this.observeThreadMembership(hostId, state))
       throw new Error("当前原生 session 的项目归属尚未核对，未开放 IDE");
-    return this.ideWorkspace(accountId, sessionId);
+    const target = this.ideWorkspace(accountId, sessionId);
+    return target?.nativeThreadId === state.threadId && target.hostId === hostId ? target : undefined;
   }
 
   private readonly connectorProjects = new Map<string, readonly CodexProjectCandidate[]>();
@@ -1165,7 +1189,7 @@ export class AccountManager {
       if (this.options.peerRegistry?.isRouted(hostId)) this.connectorProjects.set(hostId, projectCandidatesFromConnectorCatalog(catalog, hostId));
       return catalog;
     }), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("原生项目目录核验超时")), 5_000);
+      timer = setTimeout(() => reject(Object.assign(new Error("原生项目目录核验超时"), { code: "ETIMEDOUT" })), 5_000);
     })]).finally(() => { if (timer) clearTimeout(timer); if (this.ideProjectReads.get(hostId) === work) this.ideProjectReads.delete(hostId); });
     this.ideProjectReads.set(hostId, work); return work;
   }
@@ -1191,9 +1215,8 @@ export class AccountManager {
     const key = JSON.stringify([hostId, threadId]), pending = this.membershipReads.get(key);
     if (pending) return pending;
     let timer: NodeJS.Timeout | undefined;
-    const work = Promise.race([this.runnerFor().inspectThread(threadId, hostId, { includeTurns: false, timeoutMs: 5_000 })
-      .then(state => this.ideMembershipIdentity(state, hostId)),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("无法核对原生 session 目录，未启动 IDE")), 15_000); })])
+    const work = Promise.race([this.runnerFor().inspectThread(threadId, hostId, { includeTurns: false, timeoutMs: 5_000 }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("无法核对原生 session 目录，未启动 IDE"), { code: "ETIMEDOUT" })), 15_000); })])
       .finally(() => { if (timer) clearTimeout(timer); if (this.membershipReads.get(key) === work) this.membershipReads.delete(key); });
     this.membershipReads.set(key, work);
     return work;
@@ -3054,6 +3077,17 @@ export class AccountManager {
       text: message.text,
       attachments: []
     });
+  }
+}
+
+function temporaryIDEReadFailure(error: unknown): string | undefined {
+  if (error instanceof PeerConnectionError) return error.timeout ? "timeout" : "disconnected";
+  if (error instanceof PeerError) return error.code === "timeout" || error.code === "offline" ? error.code : undefined;
+  if (error instanceof CodexCommunicationError) return error.code === "invalid-receipt" ? undefined : error.code;
+  if (error instanceof RuntimeError) return error.code === "transport" ? error.code : undefined;
+  if (error instanceof Error && error.constructor === Error) {
+    if ("code" in error && error.code === "ETIMEDOUT") return "timeout";
+    if (isCodexCommunicationFailure(error)) return "transport";
   }
 }
 

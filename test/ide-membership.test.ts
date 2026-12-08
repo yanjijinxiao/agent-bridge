@@ -13,6 +13,8 @@ import { saveAccount } from "../src/weixin/accounts.js";
 import type { CodexThreadState } from "../src/codex/backend.js";
 import { ThreadEventHub, type ThreadSubscription } from "../src/server/thread-event-hub.js";
 import { desktopIDEProjectId } from "../src/ide/project-identity.js";
+import { CodexCommunicationError } from "../src/codex/communication-error.js";
+import { PeerConnectionError, PeerError } from "../src/peer/rpc.js";
 
 test("a project/worktree entry survives alias removal and restart without retargeting or widening authorization", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cig-entry-identity-"));
@@ -95,6 +97,69 @@ test("fresh native membership reconciles every IM edge, preserves unknown, and n
   assert.notEqual(moved.id, entry.id);
   assert.ok(manager.listSessions().filter(s => ids.includes(s.id)).every(s => s.projectId === p2.id && s.binding.bound && s.workspace === "/other"));
   assert.throws(() => manager.ide.resolve(entry.id), /失效/);
+});
+
+test("final card keeps its own registered project during a read outage while commands and browser authorization require a fresh read", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cig-final-ide-outage-")), paths = resolveStatePaths(root);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  saveAccount(paths, { accountId: "account", token: "fixture", baseUrl: "http://localhost" });
+  const store = new RuntimeStateStore(accountStatePaths(paths, "account"));
+  const project = store.createProject("project", "/project", { sourceProjectId: "native-project", hostId: "remote:test", projectKind: "remote" });
+  const bound = store.createSession("first", "/project", "first", project.id);
+  const other = store.createSession("second", "/project", "second", project.id);
+  const standalone = store.createSession("third", "/project", "third", undefined, "session", undefined, { standalone: true, hostId: "remote:test" });
+  for (const session of [bound, other, standalone]) store.setSessionThread(session.id, session.senderId);
+  const active: CodexThreadState = { threadId: bound.senderId, persistence: "active", runtimeStatus: "idle", activeFlags: [],
+    cwd: "/project", projectMembership: "assigned", projectId: "native-project" };
+  let state = active, failure: Error | undefined;
+  const catalogTimeout = new PeerConnectionError(true, true);
+  const manager = new AccountManager({ paths, ideProjectsProvider: () => [], runnerFactory: () => ({
+    async warmUp() {}, async inspectThread() { if (failure) throw failure; return state; },
+    async listProjects() { throw catalogTimeout; }
+  }) as never });
+  manager.ide.configStore.save({ ...manager.ide.config(), enabled: true, hosts: [{ hostId: "remote:test", enabled: true, binary: "code-server" }] });
+  const entry = await manager.ide.freshEntry("account", bound.id);
+  assert.ok(entry);
+  const display = (sessionId: string) => manager.ide.freshEntry("account", sessionId, { presentationOnly: true });
+  for (const error of [new PeerConnectionError(true), new PeerError("offline", "offline"), new Error("thread/read timed out")]) {
+    failure = error;
+    assert.deepEqual(await display(bound.id), entry);
+    await assert.rejects(manager.ide.freshEntry("account", bound.id), error);
+    await assert.rejects(manager.ide.refresh(entry.id), error);
+    await assert.rejects(display(other.id), error, "same project but this IM session never registered an entry");
+    await assert.rejects(display(standalone.id), error, "cwd alone cannot supply a link");
+  }
+  for (const error of [new PeerError("access", "revoked"), new CodexCommunicationError("observation", "thread/read", bound.senderId, undefined, { code: "InvalidAcknowledgement" })]) {
+    failure = error;
+    await assert.rejects(display(bound.id), error);
+  }
+  failure = undefined;
+  state = { ...active, projectId: "different-project" };
+  await assert.rejects(display(bound.id), catalogTimeout, "an observed move overrides the former registration even if the catalog times out");
+  state = { ...active, projectMembership: "unknown", projectId: undefined };
+  await assert.rejects(display(bound.id), /项目归属尚未核对/);
+  state = { ...active, persistence: "archived" };
+  assert.equal(await display(bound.id), undefined);
+  state = { ...active, projectMembership: "none", projectId: undefined };
+  assert.equal(await display(bound.id), undefined);
+  failure = catalogTimeout;
+  await assert.rejects(display(bound.id), catalogTimeout, "removing project membership prevents later reuse");
+});
+
+test("an in-flight read outage cannot publish the previous thread's registered link after a concurrent rebind", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cig-final-ide-rebind-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let target: IDEWorkspace = { owner: "owner", sessionId: "session", nativeThreadId: "thread", hostId: "local", projectId: "p", projectName: "example", workspace: "/project" };
+  const manager = new WorkspaceIDEManager({ root, resolve: () => target,
+    refresh: async (_account, _session, registered) => { assert.ok(registered); entered.resolve(); await release.promise; return registered; } });
+  manager.configStore.save({ ...manager.config(), enabled: true, hosts: [{ hostId: "local", enabled: true, binary: "code-server" }] });
+  assert.ok(manager.entry("account", "session"));
+  const result = manager.freshEntry("account", "session", { presentationOnly: true });
+  await entered.promise;
+  target = { ...target, nativeThreadId: "different-thread" };
+  release.resolve();
+  assert.equal(await result, undefined);
 });
 
 test("native/Desktop project ID translation requires exact host and complete authoritative roots, never cwd or ambiguous directories", () => {

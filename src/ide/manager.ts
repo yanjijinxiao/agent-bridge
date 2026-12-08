@@ -41,7 +41,7 @@ export class WorkspaceIDEManager {
   private referenceError = false;
   onStop?: (instanceId: string) => void;
   constructor(private readonly options: { root: string; resolve: (accountId: string, sessionId: string) => IDEWorkspace | undefined;
-    refresh?: (accountId: string, sessionId: string) => Promise<IDEWorkspace | undefined>;
+    refresh?: (accountId: string, sessionId: string, registeredForDisplay?: IDEWorkspace) => Promise<IDEWorkspace | undefined>;
     transport?: IDEHostTransport; readyTimeoutMs?: number; installerIO?: IDEInstallerIO }) {
     this.configStore = new IDEConfigStore(options.root);
     this.installer = new CodeServerInstaller(options.root, { io: options.installerIO,
@@ -88,10 +88,23 @@ export class WorkspaceIDEManager {
     }
     return { id, url: `${new URL(origin).origin}/workspace/${id}` };
   }
-  async freshEntry(accountId: string, sessionId: string): Promise<{ id: string; url: string } | undefined> {
+  async freshEntry(accountId: string, sessionId: string, options?: { presentationOnly?: boolean }): Promise<{ id: string; url: string } | undefined> {
     if (!this.configStore.config().enabled) return;
-    if (this.options.refresh && !await this.options.refresh(accountId, sessionId)) return;
-    return this.entry(accountId, sessionId);
+    if (this.options.refresh) {
+      let registered: IDEWorkspace | undefined;
+      if (options?.presentationOnly) {
+        const target = this.options.resolve(accountId, sessionId);
+        if (target?.projectId && target.nativeThreadId) {
+          const id = this.entryIdentity(accountId, target), ref = this.references[id];
+          if (ref?.accountId === accountId && ref.identity === id && (ref.sessionId === sessionId || ref.sessionIds?.includes(sessionId))) registered = target;
+        }
+      }
+      const observed = await this.options.refresh(accountId, sessionId, registered);
+      const current = observed && this.options.resolve(accountId, sessionId);
+      // A binding, thread or root set may change while the native read is pending.
+      if (!observed || !current || workspaceObservationKey(current) !== workspaceObservationKey(observed)) return;
+    }
+    return this.entry(accountId, sessionId, options);
   }
   private entryIdentity(accountId: string, target: IDEWorkspace): string {
     return digest(["project-entry-v1", accountId, target.owner, target.hostId, target.projectId, target.workspace]);

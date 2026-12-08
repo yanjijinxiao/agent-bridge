@@ -26,6 +26,19 @@ test("CAT-02.6: device Connector preserves display grouping through project filt
   assert.equal(f.runs.length, 0); assert.equal(f.management.length, 0);
 });
 
+test("Connector preserves a metadata timeout or invalid receipt without exposing the underlying native error text", async t => {
+  const f = await peerFixture(t, { device: true }); await f.bind();
+  for (const [code, cause] of [["timeout", new Error("private diagnostic: timed out")], ["invalid-receipt", { code: "InvalidAcknowledgement" }]] as const) {
+    f.backend.inspectThread = async () => { throw new CodexCommunicationError("preflight", "thread/read", f.thread.threadId, undefined, cause); };
+    await assert.rejects(f.as(() => f.facade.inspectThread(f.thread.threadId, f.ticket.hostId, { includeTurns: false, timeoutMs: 5000 })),
+      error => error instanceof CodexCommunicationError && error.code === code && !error.message.includes("private diagnostic"));
+  }
+  // A pre-1.3 Connector reported the phase but no transport error code.
+  f.backend.inspectThread = async () => { throw new PeerError("codex-communication", "unconfirmed", { phase: "preflight", operation: "thread/read" }); };
+  await assert.rejects(f.as(() => f.facade.inspectThread(f.thread.threadId, f.ticket.hostId)),
+    error => error instanceof CodexCommunicationError && error.phase === "preflight" && error.code === "disconnected");
+});
+
 test("one-use pairing requires device confirmation and scopes grants to bot, chat and actor", async t => {
   const f = await peerFixture(t);
   const target = await f.bind(); assert.equal(target.hostId, f.ticket.hostId);

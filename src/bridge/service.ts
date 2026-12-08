@@ -176,6 +176,7 @@ export type BridgeServiceOptions = {
   /** Captured from the actual running adapter account, not mutable UI state. */
   ideProviderId?: string;
   ideEntry?: (session: ManagedSession) => string | undefined | Promise<string | undefined>;
+  ideFinalEntry?: (session: ManagedSession) => string | undefined | Promise<string | undefined>;
   ideProgressEntry?: (session: ManagedSession) => string | undefined;
   deferCapacityFailure?: (scope: { hostId: string; threadId: string; turnId: string }) => boolean;
   requestCapacityRecovery?: (scope: { hostId: string; threadId: string; turnId: string }, assertCurrent: () => void) => Promise<boolean>;
@@ -3471,7 +3472,7 @@ export class BridgeService {
         // the same presentation policy, never a second enrichment pass.
         if (!journaled) {
           let url: string | undefined;
-          try { url = await this.options.ideEntry?.(session); } catch { /* IDE is optional. */ }
+          try { url = await (this.options.ideFinalEntry ?? this.options.ideEntry)?.(session); } catch { /* IDE is optional. */ }
           finalText = withIDEEntry(finalText, url);
         }
         const streamed = journaled

@@ -210,6 +210,8 @@ for (const shared of [false,true]) test(`an unavailable ${shared ? "shared" : "r
   assert.equal(Boolean(manager.entry("account","local")),!shared);assert.equal(manager.entry("account","remote"),undefined);
   const display = manager.entry("account", "remote", { presentationOnly: true })!;
   assert.ok(display, "a reconnecting fixed remote publication still has a display address");
+  assert.deepEqual(await manager.freshEntry("account", "remote", { presentationOnly: true }), display, "final and running cards retain the same address");
+  assert.equal(await manager.freshEntry("account", "remote"), undefined, "requesting a ready entry still checks the live relay");
   assert.equal(new URL(display.url).origin, "https://203.0.113.10:20015", "progress retains the exact fixed remote origin during reconnection");
   assert.equal(manager.entry("account", "remote"), undefined, "displaying an address must not claim the ingress is ready");
   const { ChannelTurnPresentation } = await import("../src/channels/turn-presentation.js");

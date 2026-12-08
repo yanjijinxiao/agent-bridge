@@ -4,12 +4,12 @@ export class CodexCommunicationError extends Error {
   readonly submission: "not-submitted" | "unconfirmed" | "accepted";
   readonly code: "timeout" | "disconnected" | "invalid-receipt";
   constructor(readonly phase: "preflight" | "submission" | "observation", readonly operation: string,
-    readonly threadId?: string, readonly turnId?: string, cause?: unknown) {
+    readonly threadId?: string, readonly turnId?: string, cause?: unknown, wireCode?: CodexCommunicationError["code"]) {
     super(`Codex ${operation} communication failed (${phase})`, { cause });
     this.submission = phase === "preflight" ? "not-submitted" : phase === "submission" ? "unconfirmed" : "accepted";
-    this.code = cause instanceof CodexCommunicationError ? cause.code
+    this.code = wireCode ?? (cause instanceof CodexCommunicationError ? cause.code
       : (cause as { code?: string })?.code === "InvalidAcknowledgement" ? "invalid-receipt"
-      : /timed out|timeout/i.test(cause instanceof Error ? cause.message : String(cause)) ? "timeout" : "disconnected";
+      : /timed out|timeout/i.test(cause instanceof Error ? cause.message : String(cause)) ? "timeout" : "disconnected");
   }
 }
 

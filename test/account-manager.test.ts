@@ -27,6 +27,33 @@ import type { NormalizedWeixinMessage } from "../src/weixin/messages.js";
 import { AppServerRequestMonitor } from "../src/server/app-server-request-monitor.js";
 import { LoginManager } from "../src/server/login-manager.js";
 
+test("a managed DingTalk card keeps the running project's IDE footer in the delivered result when thread/read times out", async t => {
+  const finals: string[] = [];
+  const f = setup(t, { adapterFactory: () => ({
+    client: createChannelClient("dingtalk", { ...TEXT_CAPABILITIES, progress: "available", progressFooter: "available", turnStatusHeader: "available" }, {
+      async sendText(input) { finals.push(input.text); return { messageId: "result" }; },
+      async startTextStream() { return { messageId: "card" }; },
+      async updateTextStream(input) { if (input.finalize) finals.push(input.text); }
+    }),
+    async monitor({ signal }) { await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true })); }
+  }) });
+  const hostId = "remote:fixture";
+  f.manager.ide.configStore.save({ ...f.manager.ide.config(), enabled: true, hosts: [{ hostId, enabled: true, binary: "code-server" }] });
+  Object.assign(f.runner, { async inspectThread() { throw new CodexCommunicationError("preflight", "thread/read", "native-thread", undefined, new Error("timed out")); } });
+  await f.manager.startAccount("account-one", false);
+  const bridge = f.bridges.get("account-one")!, store = bridge.stateStore;
+  const project = store.createProject("example", f.root, { hostId, sourceProjectId: "native-project", projectKind: "remote" });
+  const session = store.createSession("chat", f.root, "SQL", project.id);
+  store.setSessionThread(session.id, "native-thread");
+  const current = store.getSession(session.id)!;
+  const url = bridge.ideProgressEntry!(current);
+  assert.ok(url);
+  await bridge.onTurnStarted!(current, "turn", "inProgress");
+  assert.equal(await bridge.deliverTurnResult!(current, "turn", "查询完成"), true);
+  assert.ok(finals.some(text => text.endsWith(`查询完成\n\n[打开项目 Web IDE](${url})`)));
+  assert.equal(finals.filter(text => text.includes(url)).length, 1);
+});
+
 test("a QR confirmation arriving after account stop refreshes credentials without restarting its monitor", async t => {
   const f = setup(t);
   const started = await f.manager.startAccount("account-one");

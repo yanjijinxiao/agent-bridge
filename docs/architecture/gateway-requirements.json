@@ -13636,6 +13636,56 @@
               "sha256": "925563d0c4fc4864da251e047448958e995bdad070744561c613179d6f43e137"
             }
           ]
+        },
+        {
+          "id": "IDE-01.5",
+          "scenario": "项目最终卡在原生读取暂时失败时保留本会话已登记的固定入口",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/account-manager.test.ts",
+              "name": "a managed DingTalk card keeps the running project's IDE footer in the delivered result when thread/read times out"
+            },
+            {
+              "file": "test/ide-membership.test.ts",
+              "name": "final card keeps its own registered project during a read outage while commands and browser authorization require a fresh read"
+            },
+            {
+              "file": "test/ide-membership.test.ts",
+              "name": "an in-flight read outage cannot publish the previous thread's registered link after a concurrent rebind"
+            },
+            {
+              "file": "test/peer-execution.test.ts",
+              "name": "Connector preserves a metadata timeout or invalid receipt without exposing the underlying native error text"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/ide/manager.ts",
+              "sha256": "284d1cdab4f8c40cf192160956d1b56221ea8ae7e9159c53839893fe2321228f"
+            },
+            {
+              "file": "src/server/account-manager.ts",
+              "sha256": "ef8c1d8ceea9422518b3bbd458379d33f2427f49da3e44beab733fd21a8df2bd"
+            },
+            {
+              "file": "src/bridge/service.ts",
+              "sha256": "81edc27b7962154f9adb901a9fa40f1a6104badedd8a8d08f91f495582e14a28"
+            },
+            {
+              "file": "src/peer/backend.ts",
+              "sha256": "bcb43fd2c6e755d61f76a16dea0a261e96fcdeb316fc0202efe3782a10ef470d"
+            },
+            {
+              "file": "src/peer/execution-service.ts",
+              "sha256": "407a232e97555f60628834d9a5491b948f1b58b4694e89b9fb38e775c5908d57"
+            },
+            {
+              "file": "src/codex/communication-error.ts",
+              "sha256": "dfa96076752f8e2c6d82b45a912ccfcbdc3a3e82ee8369bd79711232d4680ed8"
+            }
+          ],
+          "verifiedBoundary": "隔离账号经实际 Gateway 完成投递到钉钉适配器替身，验证暂时断连、无效回执、撤权、换项目、无项目和并发重绑。Connector 错误经本机 WebSocket 往返。线上历史卡片未被改写。"
         }
       ]
     },

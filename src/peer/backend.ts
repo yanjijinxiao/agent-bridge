@@ -181,7 +181,8 @@ export function withPeerBackend(local: CodexBridgeBackend, registry: PeerRegistr
         if (!acceptedTurnId && data?.phase === "preflight" && data.operation === "thread/restore-permissions" && coldPermissionReason(data.permissionReason))
           throw new ColdPermissionError(data.permissionReason, scope?.threadId);
         throw new CodexCommunicationError(acceptedTurnId ? "observation" : ["preflight", "submission", "observation"].includes(data?.phase) ? data.phase : "submission",
-          method, scope?.threadId, acceptedTurnId ?? data?.turnId);
+          method, scope?.threadId, acceptedTurnId ?? data?.turnId, undefined,
+          ["timeout", "disconnected", "invalid-receipt"].includes(data?.code) ? data.code : undefined);
       }
       if (error instanceof PeerError && error.code === "receipt") {
         const data = error.data as any;

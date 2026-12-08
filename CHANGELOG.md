@@ -2,6 +2,10 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.4] - 2026-12-08
+
+- Final task cards keep the session’s registered project Web IDE link when a remote lookup times out or the relay reconnects. Opening the link still checks the current project and access permissions.
+
 ## [0.7.3] - 2026-12-02
 
 - Fixed DingTalk progress cards showing an old elapsed time or a partial stage result alongside newer tool activity. The open chat now shows the complete update when a reply preview becomes a milestone or the card resumes after a wait.
