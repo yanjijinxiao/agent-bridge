@@ -19659,6 +19659,60 @@
             "scope": "两项用户变更涉及的四层增量审查",
             "report": "docs/audits/2026-11-04-native-config-enrollment/README.md"
           }
+        },
+        {
+          "id": "PEER-01.5",
+          "scenario": "远程长会话快照跨帧恢复并从原跟随位置投递一次",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "snapshot deltas are lossless, content based, isolated by grant and host, and safe for overlapping polls"
+            },
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "snapshot bytes validate boundaries, identity of lengths and offsets, and incomplete UTF-8 chunks"
+            },
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "production facade reads a large remote snapshot, changed head and fresh snapshots after reconnect with no writes"
+            },
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "mixed peer versions keep the legacy contract with older gateway"
+            },
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "mixed peer versions keep the legacy contract with older connector"
+            },
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "follow resumes at the prior turn and publishes the missing answer once across oversized connector reads"
+            },
+            {
+              "file": "test/peer-snapshot-transfer.test.ts",
+              "name": "a disconnect after a partial snapshot rejects that read and never dispatches a partial result"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/peer/snapshot-transfer.ts",
+              "sha256": "31aa4b15ba798278f0be2ea852a928ae079456339f04ea31763dabce0992f5f3"
+            },
+            {
+              "file": "src/peer/rpc.ts",
+              "sha256": "48cca08febafe50ff00f8b1dff1ebdb879339eef48147ce7dc7bcf488ff15e5b"
+            },
+            {
+              "file": "src/bridge/session-follow.ts",
+              "sha256": "7e6159f3c384844c6e941ddc7ec6ec6ab94fd9b11f651d74d5c3bafbebf9af34"
+            },
+            {
+              "file": "src/runtime/versions.ts",
+              "sha256": "5a508b2fa7e6c70dd17ea5d6b07d87c25dfaa2d50be6a3dc73f5554dbdab992e"
+            }
+          ],
+          "verifiedBoundary": "真实回环 WebSocket、跨主机命名空间、跟随模块和模拟渠道回执。覆盖单轮超限、中文、重连、分块中断、原授权缓存隔离及双向混合版本。"
         }
       ],
       "contractReconciliation": {

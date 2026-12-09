@@ -169,7 +169,7 @@ Farming、其他 Agent 和第三方 IM 可在上述层增加适配器。传输�
 | `fileDownloadBegin/Chunk` | `execution.call` 内的文件下载操作，读取所选会话目录中的输出文件 |
 | `fileClose` | 释放当前连接、授权所拥有的传输；未完成的上传删除临时文件 |
 
-连接每 15 秒 ping/pong，单帧最大 1 MiB，每方向最多 256 个在途请求。历史可分页；超限明确报错。协议版本不匹配拒绝连接，不猜测兼容字段。
+连接每 15 秒 ping/pong，单帧最大 1 MiB，每方向最多 256 个在途请求。历史查询可分页。Peer 1.2 的会话跟随可用多个 256 KiB 分块读取一次快照，单次传输最多 32 MiB。收到完整快照后才推进跟随，超限时保留原游标。协议版本不匹配拒绝连接，不猜测兼容字段。
 
 Codex 公共 facade 端口按 [接口表](architecture/modules/peer-interface-matrix.md) 适配，包含队列、恢复、Skills/MCP、精确中断、goal、独立交互、动态工具及显式原生设置。写入需要 `writeGuard: 1`；扩展原生端口需要 `nativeContract: 1`。不支持的原生能力或越出资源范围的调用明确拒绝，不改用 Gateway 本机。原生目录只在获准后查询。
 ### 目标主机的项目与会话管理

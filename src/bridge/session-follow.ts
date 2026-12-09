@@ -12,7 +12,7 @@ export type SessionFollowPort = {
 };
 
 export type FollowSyncFailure = {
-  code: "timeout" | "connection" | "permission" | "backend" | "unconfirmed" | "orphan-turn" | "presentation" | "binding-changed" | "unavailable";
+  code: "timeout" | "connection" | "permission" | "size" | "backend" | "unconfirmed" | "orphan-turn" | "presentation" | "binding-changed" | "unavailable";
   /** Safe, transport-neutral explanation; never raw provider errors or commands. */
   message: string;
 };
@@ -38,6 +38,8 @@ export function followSyncFailure(error: unknown): FollowSyncFailure {
   if (error instanceof CodexCommunicationError) return error.code === "timeout"
     ? { code: "timeout", message: "读取 Codex 当前状态超时；原任务与绑定未改变，跟随继续等待可信状态。" }
     : { code: "connection", message: "Codex 状态读取连接中断；原任务与绑定未改变，跟随继续等待连接恢复。" };
+  if (error instanceof Error && "code" in error && error.code === "size")
+    return { code: "size", message: "会话快照超过 Connector 传输上限，仍保留上次同步位置。请核对 Gateway 和 Connector 版本。" };
   const message = error instanceof Error ? error.message : String(error);
   if (/timed?\s*out|timeout/i.test(message)) return { code: "timeout", message: "读取 Codex 当前状态超时；请检查对应主机或 Codex App 的连接后重试。" };
   if (/EACCES|EPERM|permission denied|forbidden|unauthorized|access denied/i.test(message)) return { code: "permission", message: "读取 Codex 状态被拒绝；请检查对应主机或后端的访问权限。" };

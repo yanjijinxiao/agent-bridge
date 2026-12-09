@@ -2,6 +2,10 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.6] - 2026-12-09
+
+- Fixed remote Codex conversations getting stuck on an older DingTalk card when the follow snapshot exceeded 1 MiB. Compatible Gateways and Connectors transfer changed turns and assemble oversized snapshots before acknowledging results.
+
 ## [0.7.5] - 2026-12-08
 
 - DingTalk can deliver generated images inline in the original group or direct chat. Each image receives its own delivery receipt. Images explicitly requested as files keep their filename and are sent as attachments.

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 发布制品 | package.json 产品号；封存清单的 commit/sourceHash/builtAt/productVersion | 程序加载时固定，不能被磁盘后续替换重新标号 |
 | Gateway HTTP | contracts.http，当前 1.0 | 管理端、IDE 前置入口、共享目录入口；不改 Code Server 上游协议 |
-| Connector RPC | contracts.peer 1.1 / execution 1.3 | protocol.negotiate；已有 v1 envelope、权限检查和回执语义保留 |
+| Connector RPC | contracts.peer 1.2 / execution 1.3 | protocol.negotiate；已有 v1 envelope、权限检查和回执语义保留 |
 | 原生适配 | contracts.nativeAdapter，当前 1.2 | 表示本项目适配约定；上游实际 userAgent 来自 initialize |
 | 运行日志 | contracts.log，当前 1.0 | stderr JSONL；schemaVersion 为主版本，完整版本在 runtime.contracts.log |
 | 持久数据 | 各存储 schema 的已有版本与迁移程序 | grants、设备凭据、共享记录、消息回执不能随程序版本强行改号或回退 |
@@ -27,6 +27,8 @@
 - 文件、管理、共享、IDE 等能力仍独立声明，数字从统一契约清单取得。能力开关不是产品版本；旧共享授权等持久格式保持原迁移和拒绝降级的规则，不批量重写历史文件。
 
 Peer 1.1 的 `peer.register` 增加可选 `onUnbound`，由认证后的 Connector 为其节点和 profile 声明策略。旧 Connector 的注册格式保持有效。需配置新字段时先升级 Gateway，旧 Gateway 的严格校验会拒绝含此字段的注册。
+
+Peer 1.2 双方协商后，已授权的 `readThreadSnapshot` 请求可携带已收到轮次的内容摘要。对端重新读取并裁剪授权范围，内容完全相同时返回引用，变化的正文随本次观察返回。超出单帧时以同一请求 ID 连续分块，到齐后才交给跟随模块。一端为 1.1 时仍走原单帧协议。断线后清空传输上下文，新连接从当前快照重新读取；持久投递游标继续负责补发和去重。
 
 ## 日志与排障
 

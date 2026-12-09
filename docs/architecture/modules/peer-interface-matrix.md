@@ -30,7 +30,7 @@
 - `assertCurrent` 在原生最终写入前回调来源；`onThreadCreated`、`onTurnStarted`、`onQueueStarting` 维持原持久化顺序。delta/item/progress/recovery、审批、问答和动态工具结果沿同一操作返回。
 - 审批/问答的结果回调使用原请求对象；无 handler、断连或回调失败不生成拒绝决定。动态工具回调不存在时不伪装工具成功。
 - capability、queue-admission、run-admission、thread-state、intervention、turn-failed 和 communication 进行类型适配。通信区分未提交、可能提交和已接受后的观察失败；原生错误里的私有 provider 正文不回传。
-- 帧上限 1 MiB、每方向 256 个在途 RPC、回调注册上限 512。超限报错，不截断后伪造完整历史。长任务断连按观察失败处理，不触发第二执行器。
+- 帧上限 1 MiB、每方向 256 个在途 RPC、回调注册上限 512。Peer 1.2 的只读会话快照可跨帧。按连接、主机、完整授权和会话隔离轮次摘要；快照重组上限 32 MiB，每连接各方向最多 64 MiB 在途。分块缺失、超限或断线均不提交部分结果；写操作保留单帧和原有回执语义。长任务断连按观察失败处理，不触发第二执行器。
 
 ## IDE 主机端口（独立于 Codex facade）
 
