@@ -21965,7 +21965,7 @@
           "implementation": [
             {
               "file": "src/peer/rpc.ts",
-              "sha256": "58995edaa8a779717f5dfb1631b1ab865cf9b68e0863e85f50a1fa278fde5e09"
+              "sha256": "48cca08febafe50ff00f8b1dff1ebdb879339eef48147ce7dc7bcf488ff15e5b"
             }
           ],
           "verifiedBoundary": "省略协商的 v1 客户端仍使用严格注册结构，报告 legacy/null。",
@@ -22007,7 +22007,7 @@
           "implementation": [
             {
               "file": "src/peer/rpc.ts",
-              "sha256": "58995edaa8a779717f5dfb1631b1ab865cf9b68e0863e85f50a1fa278fde5e09"
+              "sha256": "48cca08febafe50ff00f8b1dff1ebdb879339eef48147ce7dc7bcf488ff15e5b"
             }
           ],
           "verifiedBoundary": "两个主版本各一项反例，拒绝后继续请求也不执行。",
@@ -22026,7 +22026,7 @@
           "implementation": [
             {
               "file": "src/peer/rpc.ts",
-              "sha256": "58995edaa8a779717f5dfb1631b1ab865cf9b68e0863e85f50a1fa278fde5e09"
+              "sha256": "48cca08febafe50ff00f8b1dff1ebdb879339eef48147ce7dc7bcf488ff15e5b"
             }
           ],
           "verifiedBoundary": "same-major 协商成功；未注册方法仍被拒绝，不因版本授予权限。",
@@ -22110,7 +22110,7 @@
           "implementation": [
             {
               "file": "src/peer/rpc.ts",
-              "sha256": "58995edaa8a779717f5dfb1631b1ab865cf9b68e0863e85f50a1fa278fde5e09"
+              "sha256": "48cca08febafe50ff00f8b1dff1ebdb879339eef48147ce7dc7bcf488ff15e5b"
             }
           ],
           "verifiedBoundary": "传输超时故障注入不能降级；真实同进程重连保留实例。",
