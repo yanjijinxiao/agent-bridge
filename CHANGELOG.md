@@ -2,6 +2,10 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.7] - 2026-12-14
+
+- Fixed Gateway and Connector startup after a reboot or a reused process ID. On macOS and Linux, the service checks the boot and process start identifiers when available. It also recognizes stale locks from earlier versions when the running process clearly started after the lock was created. Uncertain ownership still blocks a second writer.
+
 ## [0.7.6] - 2026-12-09
 
 - Fixed remote Codex conversations getting stuck on an older DingTalk card when the follow snapshot exceeded 1 MiB. Compatible Gateways and Connectors transfer changed turns and assemble oversized snapshots before acknowledging results.

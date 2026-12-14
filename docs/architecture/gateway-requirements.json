@@ -17163,6 +17163,65 @@
             "scope": "HTTP 连接生命周期、进程关闭与文档静态配置四层增量",
             "report": "docs/audits/2026-11-04-verification-boundaries/README.md"
           }
+        },
+        {
+          "id": "REL-02.12",
+          "scenario": "Gateway 与 Connector 的单实例锁核验开机及进程身份，兼容 PID 被复用的旧锁，无法判定时保留现场",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "recovers a legacy lock when the live PID started after the lock"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "protects live and unverifiable legacy locks"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "distinguishes an earlier boot and a reused PID from a live owner"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "keeps a replacement installed while probing the stale owner"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "Linux start ticks survive parentheses in comm and an unreadable proc record cannot evict the owner"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "allows only one service process per state directory"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "replaces a stale service process lock"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "preserves a lock when process inspection is denied"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "two starters recovering the same stale lock cannot both become state writers"
+            },
+            {
+              "file": "test/process-lock.test.ts",
+              "name": "an old handle cannot release a replacement lock with the same PID"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/server/process-lock.ts",
+              "sha256": "aceecf6c8404e673c2b24c5726d963ac2c6ea114582ddbde9d080fac8d71dc95"
+            }
+          ],
+          "verifiedBoundary": "macOS 实测进程身份、旧锁恢复和双进程互斥，独立构建验证崩溃恢复与正常退出。Linux 使用模拟的 /proc 记录，未进行 Linux 实机测试或整机重启。",
+          "implementationRecheck": {
+            "date": "2026-12-14",
+            "scope": "单实例归属、兼容旧锁、并发恢复、异常退出与保守拒绝",
+            "report": "docs/architecture/modules/release-lifecycle.md"
+          }
         }
       ]
     },

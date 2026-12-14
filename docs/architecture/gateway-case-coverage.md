@@ -1,6 +1,6 @@
 # 需求与 case 核对表
 
-本轮复验原有 78 个部分覆盖的场景，新增 38 项通过。当前清单含 449 个已验场景及 40 个部分覆盖场景。[逐项验收结果](../audits/2026-11-25-pending-acceptance-results.md)
+2026-12-14 新增 [REL-02.12 服务启动与 PID 复用](modules/release-lifecycle.md#服务启动与-pid-复用)。需求清单共 494 个场景，454 个标记为已验，40 个为部分覆盖。历史标记不代表各项证据都已在当前版本复核。此前对 78 个部分覆盖场景的复验见[逐项验收结果](../audits/2026-11-25-pending-acceptance-results.md)。
 
 同群多人首次对话、审批隔离、重启和卡片标题属于单独的增量回归，可以启用临时 App Server 核实真实会话历史。[用例与测试边界](member-sessions.md)
 
@@ -101,7 +101,7 @@ Connector 省略 CA 的 PEER-01.3 增量见[证书检查与线上验证](../audi
 | TB-01 · 任务板可选集成 | taskboard | 9 | 7 | 2 | 0 |
 | KB-01 · 知识库与QA边界 | knowledge | 5 | 4 | 1 | 0 |
 | REL-01 · 重启仅保护Gateway交接 | release | 8 | 6 | 2 | 0 |
-| REL-02 · 直接发布与真实制品 | release | 11 | 9 | 2 | 0 |
+| REL-02 · 直接发布与真实制品 | release | 12 | 10 | 2 | 0 |
 | AUDIT-01 · 四层职责和按行证据 | audit | 4 | 2 | 2 | 0 |
 | TB-02 · 独立 AI 面板的实现职责 | taskboard | 11 | 9 | 2 | 0 |
 | WEB-03 · 管理接口和静态资源的实际响应 | web | 2 | 2 | 0 | 0 |

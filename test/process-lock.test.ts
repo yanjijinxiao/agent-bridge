@@ -6,6 +6,112 @@ import test from "node:test";
 
 import { acquireServiceProcessLock } from "../src/server/process-lock.js";
 
+const supportsProcessIdentity = process.platform === "darwin" || process.platform === "linux";
+
+test("recovers a legacy lock when the live PID started after the lock", { skip: !supportsProcessIdentity }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-legacy-pid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "service.lock");
+  const old = { pid: process.pid, startedAt: "2020-01-01T00:00:00.000Z", token: "old" };
+  fs.writeFileSync(file, JSON.stringify(old));
+
+  const lock = acquireServiceProcessLock(root);
+  assert.notEqual(JSON.parse(fs.readFileSync(file, "utf8")).token, old.token);
+  lock.release();
+});
+
+test("protects live and unverifiable legacy locks", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-live-pid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "service.lock");
+  for (const startedAt of [new Date().toISOString(), "invalid", "0"]) {
+    const record = JSON.stringify({ pid: process.pid, startedAt });
+    fs.writeFileSync(file, record);
+    assert.throws(() => acquireServiceProcessLock(root), /already running/);
+    assert.equal(fs.readFileSync(file, "utf8"), record);
+  }
+  const old = { pid: process.pid, startedAt: "2020-01-01T00:00:00.000Z" };
+  for (const broken of ["{", JSON.stringify({ ...old, bootId: "unknown" }), JSON.stringify({ ...old, processStart: "-1" })]) {
+    fs.writeFileSync(file, broken);
+    assert.throws(() => acquireServiceProcessLock(root), /unreadable/);
+    assert.equal(fs.readFileSync(file, "utf8"), broken);
+  }
+});
+
+test("distinguishes an earlier boot and a reused PID from a live owner", { skip: !supportsProcessIdentity }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-boot-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const first = acquireServiceProcessLock(root);
+  const owner = JSON.parse(fs.readFileSync(first.path, "utf8"));
+  assert.match(owner.bootId, /^[0-9a-f-]{36}$/);
+  assert.match(owner.processStart, /^\d+$/);
+  first.release();
+
+  // Isolate each identity check. An arbitrary change in wall time alone must
+  // not be enough to evict the same process from its state directory.
+  const live = { ...owner, startedAt: "2020-01-01T00:00:00.000Z" };
+  fs.writeFileSync(first.path, JSON.stringify(live));
+  assert.throws(() => acquireServiceProcessLock(root), /already running/);
+  for (const stale of [
+    { ...owner, bootId: "ab88ac87-7749-4025-9466-1c8732d100e7" },
+    { ...owner, processStart: String(Number(owner.processStart) - 1) }
+  ]) {
+    fs.writeFileSync(first.path, JSON.stringify(stale));
+    const replacement = acquireServiceProcessLock(root);
+    assert.notEqual(JSON.parse(fs.readFileSync(first.path, "utf8")).token, owner.token);
+    replacement.release();
+  }
+});
+
+test("keeps a replacement installed while probing the stale owner", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-lock-changed-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "service.lock");
+  const owner = { pid: 424242, startedAt: new Date().toISOString(), token: "old" };
+  const replacement = JSON.stringify({ ...owner, token: "new" });
+  fs.writeFileSync(file, JSON.stringify(owner));
+  t.mock.method(process, "kill", (pid: number, signal: number) => {
+    assert.equal(pid, owner.pid);
+    assert.equal(signal, 0);
+    fs.writeFileSync(file, replacement);
+    throw Object.assign(new Error("gone"), { code: "ESRCH" });
+  });
+  assert.throws(() => acquireServiceProcessLock(root), /changed during recovery/);
+  assert.equal(fs.readFileSync(file, "utf8"), replacement);
+  assert.equal(fs.existsSync(`${file}.recovery`), false);
+});
+
+test("Linux start ticks survive parentheses in comm and an unreadable proc record cannot evict the owner", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-linux-pid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const read = fs.readFileSync;
+  let stat = `${process.pid} (node ) worker) S ${"0 ".repeat(18)}987654 123`;
+  try {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    t.mock.method(fs, "readFileSync", (file: string, options: BufferEncoding) => {
+      if (file === "/proc/sys/kernel/random/boot_id") return "ab88ac87-7749-4025-9466-1c8732d100e7\n";
+      if (file === `/proc/${process.pid}/stat`) {
+        if (!stat) throw new Error("denied");
+        return stat;
+      }
+      return read(file, options);
+    });
+    const lock = acquireServiceProcessLock(root);
+    const owner = JSON.parse(read(lock.path, "utf8"));
+    assert.equal(owner.processStart, "987654");
+    fs.writeFileSync(lock.path, JSON.stringify({ ...owner, startedAt: "2020-01-01T00:00:00.000Z" }));
+    for (stat of ["truncated", ""]) assert.throws(() => acquireServiceProcessLock(root), /already running/);
+    stat = `${process.pid} (node) S ${"0 ".repeat(18)}987655 123`;
+    const replacement = acquireServiceProcessLock(root);
+    lock.release();
+    assert.equal(JSON.parse(read(lock.path, "utf8")).processStart, "987655");
+    replacement.release();
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
 test("allows only one service process per state directory", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-weixin-lock-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

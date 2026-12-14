@@ -2,6 +2,14 @@
 
 发布先在独立目录完成编译、类型/用例和静态制品准备；push 状态、准备制品、实际运行版本分别验收。release-local 的 prepare/seal/switch/verify 保留旧制品及持久发布回执，失败恢复必须解除属于本次发布的冻结，不留下永久“消息等待交接”。脚本不创建无限后台等待切换任务。
 
+## 服务启动与 PID 复用
+
+Gateway 和 Connector 各自在自己的状态目录调用 `acquireServiceProcessLock`。新建的 `service.lock` 在原有 PID、取得锁的时间和释放令牌之外，按系统能力记录开机标识与进程启动标识。macOS 使用开机 UUID 和 UTC 进程启动秒，Linux 使用内核 boot ID 和进程启动时钟计数。同一状态目录要求各实例看到同一个主机和 PID 命名空间。
+
+竞争者先独占 `service.lock.recovery` 并重读主锁。可确认的跨开机记录、已退出的进程或同 PID 下不同的进程启动标识允许回收。旧格式锁没有进程启动标识时，只有系统报告的进程启动时间比锁内的取得时间晚超过一秒，才能据此回收。无法确认归属、进程探测被拒或锁文件损坏时保留现场。删除前再次核对持有者和令牌，释放仍核对令牌。发布脚本的 `release.lock` 和消息交接门禁各自独立。
+
+REL-02.12 覆盖 10 项进程锁回归。macOS 上用旧锁与运行中锁的副本验证回收与拒绝接管，在隔离目录启动真实 Gateway，验证第二个实例被拒、强制退出后能再次启动、正常关闭释放锁。Linux 的进程记录解析与读取失败通过模拟验证。没有重启整机或切换线上制品。
+
 ## 门禁保护范围
 
 AccountManager 的同一 release lease 只保护 Gateway 尚在提交的原生写、审批/答案 flush、结果/媒体投递及其他实际外部交接。已由独立核心接收的任务和只读观察等待不阻止重启。systemError pending、capacity checking/settling 不能伪装成活跃写。渠道真实 write 单独持 lease，typing/读入不持。
