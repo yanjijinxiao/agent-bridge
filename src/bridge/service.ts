@@ -5,7 +5,7 @@ import { offlineConnectorLabel, peerPrincipal, type PeerBridgePort } from "../pe
 import { ConnectorSelection, ConnectorSelectionError } from "./connector-selection.js";
 import { PeerError } from "../peer/rpc.js";
 import { DEFAULT_COMMAND_LIST_SIZE, DEFAULT_HISTORY_SIZE } from "../channels/command-display.js";
-import { AdmissionService, admissionPrincipal } from "./admission.js";
+import { AdmissionService, admissionPrincipal, type AdmissionRequest } from "./admission.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -688,10 +688,21 @@ export class BridgeService {
     const shared = Boolean(this.options.peer?.sharing?.admitted(this.peerIdentity(message.senderId, replyTargetId)));
     if (!access.allowed && !shared) {
       if (principal && this.options.admission) {
+        let request: AdmissionRequest;
         try {
-          const request = this.options.admission.observe(principal, bindingRecipient(replyTargetId), message.conversationKind as "direct" | "group");
+          request = this.options.admission.observe(principal, bindingRecipient(replyTargetId), message.conversationKind as "direct" | "group");
+        } catch {
+          console.warn("[codex-im-gateway] admission registration failed");
+          await this.reply(replyTargetId, "准入申请未能登记。原消息未提交，请管理员检查准入服务。");
+          return;
+        }
+        // observe() is durable. An unconfirmed reply cannot undo registration.
+        try {
           await this.reply(replyTargetId, this.options.admission.requestReceipt(request));
-        } catch (error) { await this.reply(replyTargetId, `准入申请未能登记：${error instanceof Error ? error.message : String(error)}。原消息未提交，请管理员检查。`); }
+        } catch {
+          console.warn("[codex-im-gateway] admission receipt unconfirmed");
+          await this.reply(replyTargetId, `准入申请已登记（${request.id}），首次回执送达未确认。原消息未提交，请在获准后重新发送。`);
+        }
         return;
       }
       await this.reply(replyTargetId, access.message);
