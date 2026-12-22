@@ -9,6 +9,24 @@ import { CodexRunAdmissionError } from "../src/codex/backend.js";
 
 const message = { id: "provider-id", senderId: "actor", replyTargetId: "chat" };
 
+test("thread receipts isolate hosts, include legacy local records and never expose mutable journal state", async t => {
+  const f = fixture(t);
+  for (const [id, hostId, threadId] of [["a", "peer", "one"], ["b", "peer", "two"], ["c", "local", "one"], ["d", undefined, "one"]] as const) {
+    await f.journal.handle({ ...message, id }, async () => {
+      const input = f.journal.capture()!;
+      input.submitting({ sessionId: id, hostId, threadId, nativeInput: true });
+      input.accepted(threadId, "turn-" + id);
+    });
+  }
+  const journal = f.restart();
+  const rows = journal.forThread("peer", "one");
+  assert.deepEqual(rows.map(r => r.sessionId), ["a"]);
+  rows[0].threadId = "changed";
+  assert.deepEqual(journal.forThread("peer", "one").map(r => r.sessionId), ["a"]);
+  assert.deepEqual(journal.forThread("local", "one").map(r => r.sessionId).sort(), ["c", "d"]);
+  assert.deepEqual(journal.forThread("unknown", "one"), []);
+});
+
 test("terminal handoff recovery checks original chat, actor and binding without generating native acceptance", async t => {
   const f = fixture(t), scope = { sessionId: "session", hostId: "peer", threadId: "terminal" };
   await assert.rejects(f.journal.handle(message, async () => {

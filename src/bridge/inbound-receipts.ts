@@ -194,6 +194,11 @@ export class InboundReceiptJournal {
     this.claimed.delete(key); return true;
   }
   snapshot(): Readonly<Record<string, Receipt>> { return structuredClone(this.receipts); }
+  /** Polling must not clone unrelated account history once per followed thread. */
+  forThread(hostId: string, threadId: string): Receipt[] {
+    const matches = Object.values(this.receipts).filter(r => r.threadId === threadId && (r.hostId ?? "local") === hostId);
+    return structuredClone(matches);
+  }
   receipt(messageId: string): Readonly<Receipt> | undefined {
     const receipt = this.receipts[identity(messageId)]; return receipt && structuredClone(receipt);
   }

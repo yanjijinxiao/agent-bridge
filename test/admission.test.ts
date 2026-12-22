@@ -6,6 +6,7 @@ import test from "node:test";
 import { AdmissionService, admissionPrincipal } from "../src/bridge/admission.js";
 import { BridgeService } from "../src/bridge/service.js";
 import { createChannelClient, TEXT_CAPABILITIES } from "../src/channels/client.js";
+import { ChannelProgressError } from "../src/channels/errors.js";
 import { parseChannelActionValue } from "../src/channels/action-card.js";
 import { copyBlock } from "../src/channels/copyable.js";
 import { defaultConfig } from "../src/state/config.js";
@@ -147,6 +148,47 @@ test("real Bridge routes unbound IM requests/decisions before session gating, pr
   assert.equal(store.listSessions().length, 0); assert.deepEqual(mutations, []);
   await bridge.handleMessage({ id: String(++next), senderId: "owner", replyTargetId: "room", text: "/access", attachments: [], raw: {} }); assert.match(texts.at(-1)!, /无法核验/);
 });
+
+for (const failure of ["registration", "receipt", "both replies"] as const) {
+  test(`admission separates ${failure} failure from registration and never submits the message`, async t => {
+    const f = fixture(t), texts: string[] = [];
+    const store = new RuntimeStateStore(resolveStatePaths(path.join(f.root, "bridge")));
+    const observe = t.mock.method(f.service, "observe");
+    if (failure === "registration") observe.mock.mockImplementation(() => { throw Error("private filesystem path"); });
+    const channel = createChannelClient("dingtalk", TEXT_CAPABILITIES, {
+      async sendText(input) {
+        texts.push(input.text);
+        if (failure === "both replies" || (failure === "receipt" && texts.length === 1))
+          throw new ChannelProgressError(false, undefined, undefined, Error("private channel detail"));
+        return { messageId: "status" };
+      }
+    });
+    const bridge = new BridgeService({ accountId: "account", ideProviderId: "robot", admission: f.service,
+      channel, stateStore: store, config: { ...defaultConfig(f.root), allowedSenderIds: [] },
+      runner: { async run() { assert.fail("no execution before admission"); } } as never });
+    t.after(() => bridge.suspendUserInputs());
+    const result = bridge.handleMessage({ id: "m", senderId: "012345", replyTargetId: "room",
+      conversationKind: "group", text: "do not forward", attachments: [], raw: {} });
+    if (failure === "both replies") await assert.rejects(result, ChannelProgressError);
+    else await result;
+    const requests = new AdmissionService(f.options).snapshot().requests;
+    assert.equal(observe.mock.callCount(), 1);
+    assert.equal(texts.length, failure === "registration" ? 1 : 2);
+    assert.equal(requests.length, failure === "registration" ? 0 : 1);
+    if (failure === "registration") assert.match(texts[0], /准入申请未能登记/);
+    else {
+      assert.match(texts[1], /准入申请已登记/);
+      assert.match(texts[1], /回执.*未确认/);
+      assert.ok(texts[1].includes(requests[0].id));
+      assert.equal(requests[0].phase, "pending");
+      assert.equal(requests[0].principal.actorId, "012345");
+    }
+    assert.match(texts.at(-1)!, /原消息未提交/);
+    assert.doesNotMatch(texts.join(" "), /private|Channel progress|do not forward/);
+    assert.deepEqual(f.grants, []);
+    assert.equal(store.listSessions().length, 0);
+  });
+}
 
 test("admission receipt routes applicants to local management when only another provider has an administrator", t => {
   const f = fixture(t);

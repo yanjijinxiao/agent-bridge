@@ -6,6 +6,59 @@ import test from "node:test";
 import { ThreadEventHub, type ThreadSubscription } from "../src/server/thread-event-hub.js";
 import type { CodexThreadSnapshot } from "../src/codex/backend.js";
 
+test("a warm scan checkpoints health once and does not re-enumerate bindings", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "follow-health-batch-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const filePath = path.join(root, "follow.json");
+  const rows: ThreadSubscription[] = Array.from({ length: 16 }, (_, i) => ({
+    key: String(i), threadId: String(i), hostId: "local", recipientId: "room", managed: false,
+    client: { async sendText() { throw Error("unexpected delivery"); } }
+  }));
+  const current = new Map(rows.map(s => [s.key, s]));
+  let scans = 0, fail = false;
+  const hub = new ThreadEventHub({ filePath, subscriptions: () => { scans++; return rows; },
+    subscription: key => current.get(key), backend: () => ({
+      async readThreadSnapshot(threadId): Promise<CodexThreadSnapshot> {
+        if (fail && threadId === "1") throw Error("unavailable");
+        return { state: { threadId, persistence: "active", runtimeStatus: "idle", activeFlags: [] },
+          turns: [{ id: "old", status: "completed", messages: [] }] };
+      }
+    }) });
+  t.after(() => hub.stop());
+  await hub.refresh();
+  const saves = t.mock.method(fs, "renameSync");
+  scans = 0; fail = true;
+  await hub.refresh();
+  assert.equal(scans, 1);
+  assert.equal(saves.mock.calls.filter(c => c.arguments[1] === filePath).length, 1);
+  const saved = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  assert.equal(saved["0"].syncStatus, "synced");
+  assert.equal(saved["1"].syncStatus, "failed");
+  assert.equal(saved["2"].historyBoundary.turnId, "old");
+  current.delete("2");
+  assert.equal(hub.status("2").status, "disabled");
+  assert.equal((await hub.synchronize("2")).status, "disabled");
+  assert.equal(scans, 1, "a missing binding must not use stale list data");
+});
+
+test("a keyed binding rechecks client ownership after the snapshot await", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "follow-keyed-rebind-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const makeClient = () => ({ async sendText(): Promise<never> { throw Error("unexpected delivery"); } });
+  const original: ThreadSubscription = { key: "k", hostId: "local", threadId: "thread",
+    recipientId: "room", managed: false, client: makeClient() };
+  let current = original;
+  const hub = new ThreadEventHub({ filePath: path.join(root,"follow.json"), subscriptions: () => [original],
+    subscription: () => current, backend: () => ({
+      async readThreadSnapshot(threadId): Promise<CodexThreadSnapshot> {
+        current = { ...original, client: makeClient() };
+        return { state: { threadId, persistence: "active", runtimeStatus: "idle", activeFlags: [] }, turns: [] };
+      }
+    }) });
+  t.after(() => hub.stop());
+  assert.equal((await hub.synchronize("k")).failure?.code, "binding-changed");
+});
+
 test("a follow scan isolates native reads across member authorities even for the same thread", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-follow-members-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

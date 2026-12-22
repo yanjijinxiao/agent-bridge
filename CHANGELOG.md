@@ -2,6 +2,11 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.8] - 2026-12-22
+
+- Fixed misleading admission errors when a request was saved but its confirmation could not be delivered. Replies distinguish registration failures from unconfirmed delivery and no longer expose internal error details.
+- Reduced Gateway CPU usage and management API latency when following many conversations. Polling now looks up individual subscriptions and copies only receipts for the requested host and thread.
+
 ## [0.7.7] - 2026-12-14
 
 - Fixed Gateway and Connector startup after a reboot or a reused process ID. On macOS and Linux, the service checks the boot and process start identifiers when available. It also recognizes stale locks from earlier versions when the running process clearly started after the lock was created. Uncertain ownership still blocks a second writer.

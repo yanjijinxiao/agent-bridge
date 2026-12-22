@@ -479,6 +479,26 @@ test("receive connection errors preserve the original card until an explicit acc
   assert.equal(starts, 1, "a retired monitor cannot re-enable observation");
 });
 
+test("one follow status uses the current session without scanning other accounts", async t => {
+  const f = setup(t);
+  Object.assign(f.runner, { async readThreadSnapshot(threadId: string) {
+    return { state: { threadId, persistence: "active", runtimeStatus: "idle", activeFlags: [] }, turns: [] };
+  } });
+  await f.manager.startAccount("account-one", false);
+  await f.manager.startAccount("account-two", false);
+  t.after(() => f.manager.stopAll());
+  const bridge = f.bridges.get("account-one")!;
+  const store = bridge.stateStore;
+  const id = store.createSession("chat", f.root, "test").id;
+  store.setSessionThread(id, "thread");
+  const session = store.getSession(id)!;
+  const scans = [store, f.bridges.get("account-two")!.stateStore].map(s => t.mock.method(s, "listSessions"));
+  assert.notEqual(bridge.sessionFollow!.status(session).status, "disabled");
+  store.createSession("chat", f.root, "replacement");
+  assert.equal(bridge.sessionFollow!.status(session).status, "disabled");
+  for (const scan of scans) assert.equal(scan.mock.callCount(), 0);
+});
+
 test("web unbind removes only the selected account/chat edge and immediately refreshes native subscriptions", async t => {
   const f = setup(t);
   Object.assign(f.runner, { async readThreadSnapshot(threadId: string) {
