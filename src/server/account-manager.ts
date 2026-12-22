@@ -457,6 +457,7 @@ export class AccountManager {
       filePath: path.join(options.paths.runtimeDir, "thread-subscriptions.json"),
       turnAudience: this.turnAudience,
       subscriptions: () => this.threadSubscriptions(),
+      subscription: key => this.threadSubscriptionByKey(key),
       backend: sub => {
         const runner = this.runnerFor(this.configProvider());
         const member = bindingMember(sub.recipientId);
@@ -1994,9 +1995,8 @@ export class AccountManager {
     const key = JSON.stringify([accountId, hostId, threadId]), previous = this.nativeInputRecoveries.get(key);
     if (previous?.owner === owner) return previous.task;
     const journal = this.receiptsFor(accountId), inbox = this.forwardingInboxes.get(accountId);
-    const candidates = Object.values(journal.snapshot()).filter(receipt => {
-      if (!["submitting", "unconfirmed"].includes(receipt.phase) || !receipt.sessionId || receipt.queuedSubmissionId || receipt.runtimeInput
-        || (receipt.hostId ?? "local") !== hostId || receipt.threadId !== threadId) return false;
+    const candidates = journal.forThread(hostId, threadId).filter(receipt => {
+      if (!["submitting", "unconfirmed"].includes(receipt.phase) || !receipt.sessionId || receipt.queuedSubmissionId || receipt.runtimeInput) return false;
       if (receipt.nativeInput) return true;
       // Old receipts did not distinguish turns from controls/queue/steer. Only
       // their durable ordinary IM source can supply that missing classification.
@@ -2033,9 +2033,8 @@ export class AccountManager {
     const [accountId, sessionId] = JSON.parse(sub.key) as string[];
     const entry = this.entries.get(accountId);
     if (this.stoppingAll || this.runtimeConfigurationChanging || this.releaseOwner || !entry?.service || entry.controller?.signal.aborted) return [];
-    return Object.values(this.inputReceipts.get(accountId)?.snapshot() ?? {}).filter(receipt => receipt.phase === "accepted"
-      && receipt.recoveredNativeInput && receipt.sessionId === sessionId && (receipt.hostId ?? "local") === sub.hostId
-      && receipt.threadId === sub.threadId && receipt.conversationId === sub.recipientId && receipt.turnId);
+    return (this.inputReceipts.get(accountId)?.forThread(sub.hostId, sub.threadId) ?? []).filter(receipt => receipt.phase === "accepted"
+      && receipt.recoveredNativeInput && receipt.sessionId === sessionId && receipt.conversationId === sub.recipientId && receipt.turnId);
   }
 
   private forwardingFor(accountId: string): ForwardingInbox {
@@ -2385,17 +2384,30 @@ export class AccountManager {
     try { return read(); } finally { this.subscriptionSnapshot = undefined; }
   }
 
-  private threadSubscriptions(): ThreadSubscription[] {
+  private threadSubscriptionByKey(key: string): ThreadSubscription | undefined {
+    if (this.subscriptionSnapshot) return this.subscriptionSnapshot.find(sub => sub.key === key);
+    let pair: unknown;
+    try { pair = JSON.parse(key); } catch { return; }
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") return;
+    const [accountId, sessionId] = pair;
+    const sub = this.threadSubscriptions({ accountId, sessionId })[0];
+    return sub?.key === key ? sub : undefined;
+  }
+
+  private threadSubscriptions(target?: { accountId: string; sessionId: string }): ThreadSubscription[] {
     if (this.subscriptionSnapshot) return this.subscriptionSnapshot;
     const config = this.configProvider();
     const result: ThreadSubscription[] = [];
     for (const [accountId, entry] of this.entries) {
+      if (target && target.accountId !== accountId) continue;
       // A temporary reconnect is not an unsubscribe. Keep persistent delivery
       // cursors/cards; REST delivery may still work while the receive socket reconnects.
       if (entry.controller?.signal.aborted
         || !["running", "starting", "error"].includes(entry.status) || !entry.client || !entry.store) continue;
       const store = entry.store;
-      for (const session of store.listSessions()) {
+      const sessions = target ? [store.getSession(target.sessionId)] : store.listSessions();
+      for (const session of sessions) {
+        if (!session) continue;
         const hostId = session.hostId ?? store.getProject(session.projectId ?? "")?.hostId ?? "local";
         // A pure Gateway may use exec locally while its Connector supports
         // native following. Delivery capability belongs to the execution host.

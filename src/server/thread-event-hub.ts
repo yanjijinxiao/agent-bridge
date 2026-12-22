@@ -91,6 +91,8 @@ type Options = {
   turnAudience?: TurnAudienceJournal;
   filePath: string;
   subscriptions: () => ThreadSubscription[];
+  /** Resolve against the current binding, including changes during an async read. */
+  subscription?: (key: string) => ThreadSubscription | undefined;
   backend: (subscription: ThreadSubscription) => Pick<CodexBridgeBackend, "readThreadSnapshot"> & Partial<Pick<CodexBridgeBackend, "readTurnLifecycle" | "readThreadProvenance">>;
   legacyQueueTerminal?: (sub: ThreadSubscription, turnId: string) => boolean;
   /** Recovery projection of existing native receipts, not an execution queue. */
@@ -185,6 +187,11 @@ export class ThreadEventHub {
     }
   }
   private save(): void { writeJsonFile(this.options.filePath, this.states); }
+  private lookup(key: string): ThreadSubscription | undefined {
+    // A miss from the authoritative lookup must stay a miss after a revocation.
+    return this.options.subscription ? this.options.subscription(key)
+      : this.options.subscriptions().find(item => item.key === key);
+  }
   private state(sub: ThreadSubscription): FollowState {
     let state = this.states[sub.key];
     if (state && !state.threadId && state.hostId === sub.hostId) state.threadId = sub.threadId;
@@ -227,7 +234,7 @@ export class ThreadEventHub {
   resumeAfterCancelledRestart(): void { this.restartPaused = false; void this.refresh().catch(report); }
 
   status(key: string): SessionFollowStatus {
-    const sub = this.options.subscriptions().find(item => item.key === key);
+    const sub = this.lookup(key);
     const state = this.states[key];
     const matching = sub && state && sub.hostId === state.hostId && sub.threadId === state.threadId ? state : undefined;
     let status: SessionFollowStatus["status"] = sub?.enabled === false || !sub ? "disabled" : matching?.syncStatus ?? "pending";
@@ -257,7 +264,7 @@ export class ThreadEventHub {
   async synchronize(key: string, options: FollowSyncOptions = {}): Promise<SessionFollowStatus> {
     const existing = this.manualSyncs.get(key);
     if (existing) return existing;
-    const sub = this.options.subscriptions().find(item => item.key === key);
+    const sub = this.lookup(key);
     if (!sub || sub.enabled === false || !sub.threadId) return this.status(key);
     if (this.stopped) return { ...this.status(key), status: "failed",
       failure: { code: "unavailable", message: "Gateway 正在停止，未执行同步；请在服务恢复后重试。" } };
@@ -323,7 +330,9 @@ export class ThreadEventHub {
     this.readVersions.set(sub.key, version);
     state.lastAttemptAt = new Date().toISOString();
     state.syncStatus = "syncing";
-    this.save();
+    // Periodic health is flushed once at the end of scanSubscriptions. Keep
+    // manual syncs, cursor transitions and delivery checkpoints independent.
+    if (force) this.save();
     try {
       const snapshot = await boundedRead(read(), this.options.readTimeoutMs ?? 25_000);
       if (snapshot.state.threadId !== sub.threadId) throw new Error("Backend returned another thread snapshot");
@@ -486,7 +495,7 @@ export class ThreadEventHub {
             state.lastSyncedAt = new Date().toISOString();
             state.presentation = presentation;
             delete state.syncFailure;
-            this.save();
+            if (force) this.save();
           }
         }
         if (!inputRecoveryFailure && state.turnId && state.completed.includes(state.turnId)) void this.notifyParticipants(sub, state.turnId);
@@ -518,7 +527,7 @@ export class ThreadEventHub {
     const changed = state.syncFailure?.code !== failure.code;
     state.syncStatus = status;
     state.syncFailure = failure;
-    this.save();
+    if (!this.scan || this.manualSyncs.has(sub.key) || failure.code === "presentation") this.save();
     // A failed read is not a failed task. Update only an already-owned card.
     if (failure.code !== "presentation") void this.streams.get(sub.key)?.setActivity(state.terminalPending ? "waiting-result" : "unconfirmed").catch(report);
     const lastLog = this.errorLogTimes.get(sub.key) ?? 0;
@@ -599,8 +608,8 @@ export class ThreadEventHub {
   /** Narrow migration for pre-v2 queue terminals. Known cards are updated in
    * place; only a confirmed still-running CURRENT turn gets a fresh stream. */
   async repairQueuedTerminal(key: string, turnId: string): Promise<boolean> {
-    const sub = this.options.subscriptions().find(sub => sub.key === key && sub.enabled !== false);
-    if (!sub || !this.options.legacyQueueTerminal?.(sub, turnId)) throw new Error("没有当前绑定对应的旧队列终态，未修改卡片。");
+    const sub = this.lookup(key);
+    if (!sub || sub.enabled === false || !this.options.legacyQueueTerminal?.(sub, turnId)) throw new Error("没有当前绑定对应的旧队列终态，未修改卡片。");
     return this.queue.run(key, async () => {
       await this.repairQueueTerminals(sub, turnId);
       return this.state(sub).queueTerminalRepairs?.[turnId]?.complete === true;
@@ -863,9 +872,12 @@ export class ThreadEventHub {
     const newest = turns.at(-1);
     if (["active", "idle"].includes(snapshot.state.runtimeStatus) && newest
       && (newest.id === state.turnId || afterFollowBoundary(newest, turns, boundary))) {
-      state.historyBoundary = followBoundary({ ...newest,
+      const next = followBoundary({ ...newest,
         startedAt: newest.startedAt ?? (newest.id === boundary.turnId ? boundary.startedAt : undefined) });
-      this.save();
+      if (state.historyBoundary?.turnId !== next.turnId || state.historyBoundary?.startedAt !== next.startedAt) {
+        state.historyBoundary = next;
+        this.save();
+      }
     }
   }
   private async reconcileActiveProgress(sub: ThreadSubscription, snapshot: CodexThreadSnapshot): Promise<void> {
@@ -1427,9 +1439,10 @@ export class ThreadEventHub {
 
   private currentSubscription(sub: ThreadSubscription): ThreadSubscription | undefined {
     if (this.restartPaused) return;
-    return this.options.subscriptions().find(current => current.enabled !== false && current.key === sub.key
+    const current = this.lookup(sub.key);
+    return current && current.enabled !== false && current.key === sub.key
       && current.hostId === sub.hostId && current.threadId === sub.threadId
-      && current.recipientId === sub.recipientId && current.client === sub.client);
+      && current.recipientId === sub.recipientId && current.client === sub.client ? current : undefined;
   }
 
   private async sendText(sub: ThreadSubscription, text: string): Promise<void> {
