@@ -1,4 +1,4 @@
-import { codexFailureCode, codexFailureSummary, type CodexFailureCode } from "./turn-failure.js";
+import { isSafetyFailure, codexFailureCode, codexFailureSummary, type CodexFailureCode } from "./turn-failure.js";
 
 /** Observation, NOT permission to resubmit a prompt or repeat tool effects.
  * Only a native error notification can positively confirm willRetry. */
@@ -20,6 +20,7 @@ export function codexTurnRecovery(threadId: string, turn: unknown): CodexTurnRec
 export function codexRecoverySummary(recovery: CodexTurnRecovery): string {
   // Some failure summaries deliberately assert a terminal state. Never reuse
   // those words while an execution is still active or awaiting completion.
+  if (isSafetyFailure(recovery.code)) return "收到上游安全检查通知，正在等待本轮最终状态。Gateway 未重新提交任务。";
   const reason = recovery.code === "upstream-connection" ? "上游连接或响应流暂时异常。"
     : recovery.code === "upstream-error" ? "上游报告暂时异常，未提供可安全展示的已知原因。"
     : codexFailureSummary(recovery.code);

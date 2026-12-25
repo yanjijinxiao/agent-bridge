@@ -33,6 +33,8 @@ import { ideEntryLink, withIDEEntry } from "../ide/completion.js";
 import { NativeQueueCoordinator, type QueueReceipt } from "./native-queue.js";
 import { InboundReceiptJournal } from "./inbound-receipts.js";
 import { prepareTurnSubmission, stageTurnAttachments, TurnSubmission, TurnDeliveryError, TurnApplicationError } from "./turn-submission.js";
+import { SafetyTickets, safetyDiagnostic } from "./safety-diagnostics.js";
+import { isSafetyFailure, codexFailureSummary } from "../codex/turn-failure.js";
 import { CodexTurnExecutionError, CodexInterventionError, CodexRunAdmissionError } from "../codex/backend.js";
 import { communicationError, CodexCommunicationError } from "../codex/communication-error.js";
 import { codexRecoverySummary } from "../codex/turn-recovery.js";
@@ -300,6 +302,7 @@ export class BridgeService {
   private readonly runningSessions = new Map<string, number>();
   private readonly submittingSessions = new Map<string, object>();
   private readonly activePresentations = new Map<string, { hostId: string; threadId?: string; turnId?: string; stream: TurnReplyStream }>();
+  private readonly safetyTickets = new SafetyTickets();
   private readonly catalogControls = new SessionControlQueue();
   private readonly historyPages = new Map<string, {
     threadId: string; hostId: string; cursor?: string; exhausted: boolean; pending: CodexHistoryMessage[];
@@ -1007,8 +1010,12 @@ export class BridgeService {
         return;
       case "new":
         return await this.handleNewSessionCommand(message.senderId, command.arg, message.id) ? undefined : false;
-      case "session":
       case "sessions":
+      case "session":
+        if (command.name === "session" && /^safety(?:\s|$)/i.test(command.arg.trim())) {
+          await this.handleSafetyCommand(message, command.arg.trim().slice(6).trim());
+          return;
+        }
         await this.handleSessionCommand(message.senderId, command.arg, message.id);
         return;
       case "history":
@@ -2055,7 +2062,7 @@ export class BridgeService {
   }
 
   private async recoverSystemPreflight(senderId: string, session: ManagedSession, state: CodexThreadState): Promise<CodexThreadState> {
-    if (state.runtimeStatus !== "systemError" || !state.lastTurnFailure || state.lastTurnFailure.code === "model-capacity"
+    if (state.runtimeStatus !== "systemError" || !state.lastTurnFailure || isSafetyFailure(state.lastTurnFailure.code) || state.lastTurnFailure.code === "model-capacity"
       || !this.options.requestSystemRecovery) return state;
     const recovered = await this.options.requestSystemRecovery({ hostId: this.sessionHostId(session), threadId: state.threadId,
       turnId: state.lastTurnFailure.turnId }, this.controlGuard(senderId, session, "participant"));
@@ -2118,6 +2125,55 @@ export class BridgeService {
     // Retire the old acknowledgement instead of showing it on the new target.
     try { guard(); } catch { return undefined; }
     return result;
+  }
+
+  private async handleSafetyCommand(message: ChannelMessage, ticket: string): Promise<void> {
+    const sender = message.senderId;
+    if (!await this.requireRole(sender, "controller")) return;
+    const session = this.executionSession(sender);
+    if (!session?.threadId || session.mode === "qa" || !this.runner.readThreadSnapshot)
+      return this.reply(sender, "请在已绑定的 Codex 会话查询安全说明。");
+    const threadId = session.threadId, hostId = this.sessionHostId(session) ?? "local";
+    if (this.runner.backendInfo?.(hostId).runtime)
+      return this.reply(sender, "该终端没有 Codex 原生安全建议接口，未发送输入。");
+    const guard = this.controlGuard(sender, session, "controller");
+    const snapshot = await this.runner.readThreadSnapshot(threadId, hostId);
+    guard();
+    const { state } = snapshot, failure = state.lastTurnFailure, tail = snapshot.turns.at(-1);
+    if (state.threadId !== threadId || state.persistence !== "active" || state.internal || !failure
+      || !isSafetyFailure(failure.code) || tail?.id !== failure.turnId || tail.status !== "failed")
+      return this.reply(sender, "当前会话末轮没有已确认的安全拒绝。没有创建分支或提交消息。");
+    const scope = { hostId, threadId, turnId: failure.turnId };
+    const diagnostic = safetyDiagnostic(this.options.stateStore.controlJournalPath, scope, failure.safety);
+    const audience = { ...scope, projectId: state.projectId, actor: this.actor.getStore() ?? sender, sender, session: session.id };
+    const available = diagnostic && failure.code === "safety-blocked" && state.cwd && session.workspace === state.cwd
+      && !state.activeTurnId && !state.pendingTurnWithoutId && !state.activeFlags.length
+      && ["idle", "notLoaded", "systemError"].includes(state.runtimeStatus) && this.runner.createThread
+      ? snapshot.safetyOptions : undefined;
+    if (!ticket) {
+      const choices = this.safetyTickets.issue(audience, available, guard);
+      const summary = codexFailureSummary(failure.code, diagnostic, false);
+      return this.reply(sender, choices.length
+        ? copyableChoices(summary + "\n\n选择后会在同一目录创建分支，保留受影响轮次之前的历史，切换本对话绑定并发送所选的官方建议。原会话保留。", choices)
+        : summary + "\n\n当前没有可用的官方建议。可在 Codex 原会话查看或反馈，未自动重发。");
+    }
+    const fork = this.safetyTickets.redeem(audience, ticket, available);
+    if (!fork || !this.runner.createThread) return this.reply(sender, "建议已失效或与当前会话、操作者不匹配。未提交消息。");
+    // Serialize only the catalog mutation. Commands and approvals must remain
+    // responsive while the new native turn is running.
+    const selected = await this.catalogControls.run(sender, async () => {
+      guard();
+      const child = await this.runner.createThread!({ cwd: session.workspace, projectId: state.projectId, sourceThreadId: threadId,
+        safetyFork: fork, clientUserMessageId: message.id, assertCurrent: guard }, hostId);
+      guard();
+      if (!child.threadId || child.threadId === threadId || child.cwd !== state.cwd || child.projectId !== state.projectId
+        || child.persistence !== "active" || child.internal) throw new CodexInterventionError("未能确认安全分支，保留原绑定，未发送建议。");
+      await this.bindCatalogSession(sender, child.threadId, hostId, guard, child);
+      const bound = this.executionSession(sender);
+      if (bound?.threadId !== child.threadId || (this.sessionHostId(bound) ?? "local") !== hostId) return;
+      return { choiceId: fork.choiceId, guard: this.controlGuard(sender, bound, "controller") };
+    });
+    if (selected) await this.runCodexTurn(message, "已选择 Codex 安全建议", [], undefined, undefined, selected);
   }
 
   private async handleSessionCommand(senderId: string, arg: string, sourceId?: string): Promise<void> {
@@ -2329,7 +2385,7 @@ export class BridgeService {
         ...(start + listing.pageSize < listing.items.length ? [{ label: "下一页", command: "sessions" as const, arg: "more" }] : [])] }));
   }
 
-  private async bindCatalogSession(senderId: string, threadId: string, hostId?: string, sourceGuard?: () => void): Promise<void> {
+  private async bindCatalogSession(senderId: string, threadId: string, hostId?: string, sourceGuard?: () => void, fork?: CodexThreadState): Promise<void> {
     const principal = peerPrincipal.getStore(), shared = principal && this.options.peer?.sharing?.admitted(principal);
     const required = shared ? "viewer" : "participant";
     // Keep the initiating operation's generation across pairing/creation and
@@ -2366,6 +2422,9 @@ export class BridgeService {
       await this.reply(senderId, `主机 ${hostId} 尚未加载这个会话，未更改原绑定。若会话在远端，请使用 /session ${threadId} --host <主机ID>，或通过 /sessions 列表选择。绑定和查看历史不会启动任务。`);
       return;
     }
+    if (fork && (state.threadId !== fork.threadId || state.cwd !== fork.cwd || state.projectId !== fork.projectId
+      || state.activeTurnId || state.pendingTurnWithoutId || state.activeFlags.length || !["idle", "notLoaded"].includes(state.runtimeStatus)))
+      throw new CodexInterventionError("安全分支状态已变，原绑定保留，未发送建议。");
     const reason = unavailableProjectSessionChoiceReason({ title: state.title ?? threadId, updatedAt: state.updatedAt ?? "", candidate: codexThreadStateCandidate(state, state.cwd ?? "") });
     if (state.persistence !== "active" || state.internal || reason) { await this.reply(senderId, reason ?? "此会话不可绑定，请选择未归档的普通会话。"); return; }
     const unknownWorkspace = !state.cwd || !path.isAbsolute(state.cwd);
@@ -2398,6 +2457,12 @@ export class BridgeService {
       boundGuard();
       if (principal && this.options.peer && hostId?.startsWith("peer:")) this.connectorSelection.assertAuthorized(principal, hostId);
     };
+    if (fork) {
+      screenGuard();
+      await this.reply(senderId, "已绑定所选安全分支 " + threadId.slice(0, 8) + "。原会话保留，正在核对建议提交条件。");
+      screenGuard();
+      return;
+    }
     const location = hostId.startsWith("peer:") && this.options.peer ? `设备：${this.options.peer.label(hostId)}` : `主机：${hostId}`;
     await this.reply(senderId, `已绑定会话：${session.title}\n\n${location}\n\n工作目录：${unknownWorkspace ? "尚未确认；文件和 IDE 需待目录确认后使用" : workspace}\n\n下一条消息将继续这个会话；/history 查看历史，/leave 退出绑定。`);
     if (state.resource) {
@@ -3264,7 +3329,8 @@ export class BridgeService {
 
   private async runCodexTurn(message: ChannelMessage, text: string, attachments: PromptBufferItem[] = [], queued?: {
     receipt: QueueReceipt; starting: () => void; started: (turnId: string) => void; onResultDelivery: (confirmed: boolean) => void;
-  }, buffered?: { submitting: () => void; accepted: () => void }): Promise<void> {
+  }, buffered?: { submitting: () => void; accepted: () => void }, safety?: { choiceId: string; guard: () => void }): Promise<void> {
+    safety?.guard();
     const currentSession = this.executionSession(message.senderId);
     if (!queued && !currentSession) {
       await this.replySessionRequired(message.senderId);
@@ -3320,8 +3386,8 @@ export class BridgeService {
     if (threadId && typeof this.runner.inspectThread === "function") {
       try {
         let state = await this.runner.inspectThread(threadId, this.sessionHostId(session));
-        if (!queued && await this.recoverCapacityPreflight(message.senderId, session, state)) return;
-        if (!queued) state = await this.recoverSystemPreflight(message.senderId, session, state);
+        if (!queued && !safety && await this.recoverCapacityPreflight(message.senderId, session, state)) return;
+        if (!queued && !safety) state = await this.recoverSystemPreflight(message.senderId, session, state);
         assertCodexThreadRunnable(state);
       }
       catch (error) { throw communicationError(error, { phase: "preflight", operation: "thread/read", threadId }); }
@@ -3335,6 +3401,7 @@ export class BridgeService {
       return binding.acceptThread(threadId);
     };
     const assertInputCurrent = () => {
+      safety?.guard();
       this.options.assertRuntimeWritable?.();
       if (!stillBound()) throw new CodexInterventionError("绑定已改变，消息未提交。");
       if (!this.hasAccess(preparedActorId, message.senderId)
@@ -3391,6 +3458,7 @@ export class BridgeService {
         const acceptedWork = this.restartWork.capture();
         const runInput: CodexRunnerInput = {
           ...prepared,
+          ...(safety ? { safetyChoiceId: safety.choiceId, threadTitle: undefined } : {}),
           prompt: qaContext ? buildQaPrompt(prepared.prompt, project!, qaContext) : prepared.prompt,
           onRecovery: async recovery => {
             if (!stillBound() || recovery.threadId !== session.threadId || recovery.turnId !== acceptedTurnId) return;
@@ -3520,6 +3588,9 @@ export class BridgeService {
       });
     } catch (error) {
       if (queued && !acceptedQueueTurn) throw error;
+      if (error instanceof CodexTurnExecutionError && error.failureCode === "safety-blocked" && error.safety && acceptedTurnId && session.threadId)
+        safetyDiagnostic(this.options.stateStore.controlJournalPath,
+          { hostId: this.sessionHostId(session) ?? "local", threadId: session.threadId, turnId: acceptedTurnId }, error.safety);
       if (error instanceof CodexTurnExecutionError && error.status === "failed" && error.failureCode === "model-capacity"
         && acceptedTurnId && session.threadId && stillBound()
         && this.options.deferCapacityFailure?.({ hostId: this.sessionHostId(session) ?? "local", threadId: session.threadId, turnId: acceptedTurnId })) {

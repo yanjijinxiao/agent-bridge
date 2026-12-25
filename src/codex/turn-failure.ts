@@ -1,3 +1,9 @@
+import { nativeSafetyDomain, safetyDescription, type SafetyDiagnostic } from "./safety-recourse.js";
+
+export function isSafetyFailure(code?: string): boolean {
+  return code === "safety-blocked" || code === "unintended-activity";
+}
+
 /** Public failure metadata is a closed vocabulary, not a provider response body.
  * Never forward additionalDetails, stacks, prompts, paths or credentials to IM. */
 export type CodexFailureCode = "unintended-activity" | "safety-blocked" | "context-window" | "usage-limit"
@@ -7,7 +13,8 @@ export type CodexFailureCode = "unintended-activity" | "safety-blocked" | "conte
 export function codexFailureCode(error: unknown): CodexFailureCode {
   const record = typeof error === "object" && error !== null ? error as Record<string, unknown> : undefined;
   const message = (typeof error === "string" ? error : typeof record?.message === "string" ? record.message : "").slice(0, 4_096);
-  const info = record?.codexErrorInfo;
+  if (nativeSafetyDomain(error)) return "safety-blocked";
+  const info = record?.codexErrorInfo ?? record?.codex_error_info;
   // Current V2 uses camelCase; older backends used PascalCase. Normalize
   // identifiers only, never include arbitrary provider text in public output.
   const nativeCode = (typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] ?? "" : "")
@@ -31,10 +38,11 @@ export function codexFailureCode(error: unknown): CodexFailureCode {
   return "upstream-error";
 }
 
-export function codexFailureSummary(code: CodexFailureCode): string {
+export function codexFailureSummary(code: CodexFailureCode, safety?: SafetyDiagnostic, includeAction = true): string {
   switch (code) {
     case "unintended-activity": return "上游安全系统拒绝了本轮请求：Potentially unintended activity（可能存在非预期操作）。上游未提供进一步触发细节。";
-    case "safety-blocked": return "上游安全系统拒绝了本轮请求；上游未提供可展示的具体触发原因。";
+    case "safety-blocked": return (safetyDescription(safety) || "上游安全系统拒绝了本轮请求，未取得可展示的具体原因。")
+      + " 原会话已保留。" + (includeAction ? "可用 /session safety 查看本轮说明和可用建议。" : "");
     case "context-window": return "上游报告上下文长度超过限制。";
     case "usage-limit": return "上游报告用量或配额已达限制。";
     case "unauthorized": return "上游认证失败，请在对应 Codex 后端检查登录或凭证。";

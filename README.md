@@ -236,6 +236,7 @@ Codex、Herdr 共用三层帮助：/help 只列当前可用的常用入口；/he
 | `/sessions unbound` | 只看无项目 Session |
 | `/sessions project` | 只看当前项目 Session |
 | `/session R1` | 绑定并继续指定 Session |
+| `/session safety` | 控制者查询最近一轮的 Codex 安全说明。只有主动选择仍有效的官方建议，才会在原目录创建并绑定新分支。原会话和旧任务保留 |
 | `/session 会话ID` | 不经过列表直接绑定（远程附加 --host 主机ID） |
 | `/project` | 可选：查看项目，选择时自动绑定并切换 |
 | `/project C1` | 选择未绑定项目（也兼容 /project add C1） |

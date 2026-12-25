@@ -10243,6 +10243,228 @@
             {"file": "src/server/thread-event-hub.ts", "sha256": "b8fa06f269c8ad6778658d919f20c46a894178731ef044f4f14e6d3b85dea1bc"}
           ],
           "verifiedBoundary": "真实协调器、订阅与落盘重启，原生接口和渠道回执使用替身。"
+        },
+        {
+          "id": "REC-01.6",
+          "scenario": "安全拒绝保留原绑定，不归档重载、不走容量恢复、不给出已恢复提示。后续成功新轮次清除旧恢复记录。",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "safety failures never cause native reload, even on direct preflight or restart reconciliation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "an idle failed tail retires the matching legacy recovered ledger row across restart without touching other turns"
+            },
+            {
+              "file": "test/thread-system-error.test.ts",
+              "name": "policy failure retires a legacy recovery notice and suppresses partial answer and delayed success"
+            },
+            {
+              "file": "test/thread-system-error.test.ts",
+              "name": "a later completed native turn retires recovery text from a different failed turn"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/server/system-error-recovery.ts",
+              "sha256": "eabda3e08aa1339420e45d7811e54f01474a74516f408a7359d0d43a7c658b7a"
+            },
+            {
+              "file": "src/server/thread-event-hub.ts",
+              "sha256": "3b764daabfd318531e154262ee9d2a5c8b4b75b484cb1c272e8b2418c2a39f16"
+            },
+            {
+              "file": "src/codex/backend.ts",
+              "sha256": "2bb993937a3964f54d2231ba63aa9d8cf4a1f2215a62c7099481eb6f751e6772"
+            },
+            {
+              "file": "src/bridge/errors.ts",
+              "sha256": "6e8ff66c3af99e915efa596c33a9da0360a7d98fde985933646ca4219807a98d"
+            },
+            {
+              "file": "src/codex/turn-recovery.ts",
+              "sha256": "c2b99257243296027a18ed2a1396f9d42094a8452f40265ca6101e4ffc8f3f22"
+            },
+            {
+              "file": "src/bridge/service.ts",
+              "sha256": "5760321b159a638b1b3b7440a522ebb1b9a4ddc50208227a2ca7fd33bc5f92c1"
+            },
+            {
+              "file": "src/codex/turn-failure.ts",
+              "sha256": "eae836a0feab87d763db47190b0d93e4730ca0986cfa6da47945acae57b832f6"
+            }
+          ],
+          "verifiedBoundary": "协调器与订阅使用真实落盘和模拟原生状态，覆盖首次失败、旧记录和延迟回执。"
+        },
+        {
+          "id": "REC-01.7",
+          "scenario": "只允许同一原生轮次确认的安全类别出现在失败卡及诊断文件，建议仅在授权的执行器上短暂可用。",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "only confirmed, scoped native v1 metadata becomes a public explanation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "bad schemas, mismatched role, unknown topics, foreign domains and non-terminal errors have no privilege"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "filtered options, expiry, disconnection and one-time consumption fail closed"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "durable public scope survives restart without storing provider text or recovery capabilities"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "Connector scopes transient options and failure diagnostics, device=true"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "Connector scopes transient options and failure diagnostics, device=false"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/codex/safety-recourse.ts",
+              "sha256": "22da3d8aed40e9a05043a6e3582a08f292bc6aa65da9ba433b88de063d350724"
+            },
+            {
+              "file": "src/codex/turn-failure.ts",
+              "sha256": "eae836a0feab87d763db47190b0d93e4730ca0986cfa6da47945acae57b832f6"
+            },
+            {
+              "file": "src/bridge/safety-diagnostics.ts",
+              "sha256": "0b28ab0aa929d0c652ed02fecf983a74ce77a36f51929b4521a5d269c23d4eaf"
+            },
+            {
+              "file": "src/server/account-manager.ts",
+              "sha256": "00f6638613e1d7fb8aa2d091a0c8d5274f1fb64e27d5e9afe7b925c06049522d"
+            },
+            {
+              "file": "src/codex/app-server-gateway.ts",
+              "sha256": "5509778badd8b047f6691b31ee9a86238b66e68a5429d914644feb4fd15118d6"
+            },
+            {
+              "file": "src/peer/execution-service.ts",
+              "sha256": "d16f1f532fcf95d94529eb9e4e430936763ce1451bf9aed88b5cc9d65da42dde"
+            },
+            {
+              "file": "src/peer/backend.ts",
+              "sha256": "07477d438c1a6b1f966dc5e05fca0fe77eeba60ff1efffb5ed44a0db266a2484"
+            },
+            {
+              "file": "src/codex/app-server-runner.ts",
+              "sha256": "bff82e57ae68947d065b6dfda05dbca97af8c4a57b868691c3127cbe3790fada"
+            }
+          ],
+          "verifiedBoundary": "测试合成通知、角色和主题校验、异常元数据、过期、断连、重启及真实 Connector socket 两种授权范围。"
+        },
+        {
+          "id": "REC-01.8",
+          "scenario": "查询不发输入。控制者明确选择原生建议后，校验操作者、绑定代次、主机、目录、项目及原生轮次边界，只在新分支发送一次。",
+          "status": "verified",
+          "tests": [
+            {
+              "file": "test/safety-recourse-native.test.ts",
+              "name": "isolated native moderation notification, failed tail, verified fork and safe follow-up, project=false, firstBlocked=false"
+            },
+            {
+              "file": "test/safety-recourse-native.test.ts",
+              "name": "isolated native moderation notification, failed tail, verified fork and safe follow-up, project=true, firstBlocked=false"
+            },
+            {
+              "file": "test/safety-recourse-native.test.ts",
+              "name": "isolated native moderation notification, failed tail, verified fork and safe follow-up, project=true, firstBlocked=true"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "IM tickets bind actor, chat, project binding generation, host and turn, and consume all siblings"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "native fork excludes the blocked turn and starts only the selected official text exactly once"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "reject queue without submitting a safety continuation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "reject goal without submitting a safety continuation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "reject moved without submitting a safety continuation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "reject cutoff without submitting a safety continuation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "reject guard without submitting a safety continuation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "reject changed-after-fork without submitting a safety continuation"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "DingTalk query is inert. Only selecting an issued command changes the binding and runs the official follow-up"
+            },
+            {
+              "file": "test/safety-recourse.test.ts",
+              "name": "device fork carries its exact origin once, and rejects a different origin or a standalone path"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/codex/app-server-runner.ts",
+              "sha256": "bff82e57ae68947d065b6dfda05dbca97af8c4a57b868691c3127cbe3790fada"
+            },
+            {
+              "file": "src/codex/safety-recourse.ts",
+              "sha256": "22da3d8aed40e9a05043a6e3582a08f292bc6aa65da9ba433b88de063d350724"
+            },
+            {
+              "file": "src/bridge/service.ts",
+              "sha256": "5760321b159a638b1b3b7440a522ebb1b9a4ddc50208227a2ca7fd33bc5f92c1"
+            },
+            {
+              "file": "src/bridge/safety-diagnostics.ts",
+              "sha256": "0b28ab0aa929d0c652ed02fecf983a74ce77a36f51929b4521a5d269c23d4eaf"
+            },
+            {
+              "file": "src/bridge/access.ts",
+              "sha256": "81dd516725c84319e74afa067722b994151e247177df475d7da76ec9f62baef3"
+            },
+            {
+              "file": "src/bridge/runtime-command-policy.ts",
+              "sha256": "9ccaef14aaa2efc8472de8be74540aa590488d27a1e224d30df4e617f306a65e"
+            },
+            {
+              "file": "src/bridge/channel-command-registry.ts",
+              "sha256": "811a3731b35e1f6f55a27c7543edef9a93800c39150d0ecd7b94151b5b1b9357"
+            },
+            {
+              "file": "src/peer/management.ts",
+              "sha256": "8695b3025ae40a9e9ac50f78586c756a4d2d2e87e0638f0e0f7220a262c95f03"
+            },
+            {
+              "file": "src/peer/execution-service.ts",
+              "sha256": "d16f1f532fcf95d94529eb9e4e430936763ce1451bf9aed88b5cc9d65da42dde"
+            },
+            {
+              "file": "src/peer/backend.ts",
+              "sha256": "07477d438c1a6b1f966dc5e05fca0fe77eeba60ff1efffb5ed44a0db266a2484"
+            }
+          ],
+          "verifiedBoundary": "钉钉使用渠道替身。真实 Codex 0.177.4 与本机模拟上游覆盖有项目、无项目和首轮拒绝。未向线上模型触发拒绝。"
         }
       ]
     },
@@ -21596,7 +21818,7 @@
             },
             {
               "file": "src/bridge/errors.ts",
-              "sha256": "a55f3a13d500c15ef315f048bc8a6b9442189ea09363d8bedb09af9fd74e3891"
+              "sha256": "6e8ff66c3af99e915efa596c33a9da0360a7d98fde985933646ca4219807a98d"
             }
           ],
           "verifiedBoundary": "真实 BridgeService + Connector socket 的 12 种组合；原版 4 个失败反例、修复后通过；真实单 Mac Connector 连接两主机，纯文字/图片/文件准备及附件回传成功，未提交模型输入。",

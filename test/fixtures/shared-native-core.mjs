@@ -30,6 +30,13 @@ export async function sharedNativeCore(t, respond = (_body, n) => message(`DONE_
         response.writeHead(200, { "Content-Type": "text/event-stream" });
         const emit = (type, fields) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
         emit("response.created", { response: { id: `resp_${calls.length}`, status: "in_progress", output: [] } });
+        if (item?.type === "fixture_policy_rejection") {
+          emit("response.metadata", { metadata: { openai_chatgpt_moderation_metadata: item.metadata } });
+          emit("response.failed", { response: { id: "resp_isolated_failure", status: "failed",
+            error: { code: "cyber_policy", message: "Isolated policy test" } } });
+          response.end();
+          return;
+        }
         emit("response.output_item.added", { output_index: 0, item: { ...item, status: "in_progress" } });
         emit("response.output_item.done", { output_index: 0, item });
         emit("response.completed", { response: { id: `resp_${calls.length}`, status: "completed", output: [item],

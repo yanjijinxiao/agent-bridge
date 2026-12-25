@@ -1,3 +1,4 @@
+import { safetyForkSchema } from "../codex/safety-recourse.js";
 import { peerWriteGuard } from "./write-guard.js";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -12,7 +13,7 @@ import { PeerHostDirectories } from "./host-directories.js";
 
 export const MANAGEMENT_METHODS = ["createThread", "renameThread", "archiveThread", "unarchiveThread", "deleteThread"] as const;
 const identity = z.string().min(1).max(512);
-const createSchema = z.object({ cwd: z.string().min(1).max(16384).optional(), projectId: identity.optional(), projectName: z.string().max(200).optional(),
+const createSchema = z.object({ safetyFork: safetyForkSchema.optional(), cwd: z.string().min(1).max(16384).optional(), projectId: identity.optional(), projectName: z.string().max(200).optional(),
   title: z.string().trim().min(1).max(120).optional(), standalone: z.boolean().optional(), projectBinding: z.literal("none").optional(),
   sourceThreadId: identity.optional(),
   clientUserMessageId: z.string().max(1024).optional() }).strict();
@@ -53,7 +54,11 @@ export class PeerManagement {
       let input: CodexThreadCreateInput | undefined;
       if (method === "createThread") {
         if (!this.backend.createThread || !this.backend.backendInfo().capabilities.threadLifecycle) throw new PeerError("unsupported", "This device cannot create native sessions");
-        input = await this.creationInput(data as z.infer<typeof createSchema>, operationId);
+        const create = data as z.infer<typeof createSchema>;
+        if (create.safetyFork && (grant.delegation || !create.cwd || create.standalone || create.title
+          || create.sourceThreadId !== create.safetyFork.threadId)) throw new PeerError("scope", "Invalid safety source");
+        input = await this.creationInput(create, operationId);
+        if (create.safetyFork) Object.assign(input, { safetyFork: create.safetyFork, sourceThreadId: create.sourceThreadId });
       } else {
         const state = await this.backend.inspectThread(threadId);
         if (state.threadId !== threadId || state.internal || !["active", "archived"].includes(state.persistence) || !state.cwd || !path.isAbsolute(state.cwd))

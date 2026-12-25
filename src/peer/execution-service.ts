@@ -1,3 +1,4 @@
+import { safeDiagnostic } from "../codex/safety-recourse.js";
 import type { AgentCatalog } from "../agents/catalog.js";
 import { RuntimeResourceCatalog } from "../agents/resource-catalog.js";
 import { RuntimeError } from "../agents/contracts.js";
@@ -37,7 +38,7 @@ import { SharedWorkspaceHost } from "./shared-workspace.js";
 const callSchema = z.object({ grant: grantSchema, method: z.enum(["monitorSessionEvents", "unmonitorSessionEvents", "listSessionCatalog", "inspectThread", "readThreadSnapshot", "readTurnLifecycle", "readTurnActivities", "getHistory", "getHistoryPage",
   "getRuntimeInfo", "updateThreadSettings", "warmUp", "listSkills", "listMcpServers", "serverIdentity", "readThreadProvenance", "listQueuedSubmissions", "addQueuedSubmission", "deleteQueuedSubmission", "runQueuedSubmission", "resumeAfterCapacity", "recoverSystemError", "listModels", "getAccountRateLimits", "listProjects", "run", "steer", "submitThreadMessage", "stop", "interruptTurn", "getGoal", "setGoal", "clearGoal", "receipt", "observeThreadInteractions", "unobserveThreadInteractions", ...FILE_METHODS, ...MANAGEMENT_METHODS, ...RUNTIME_METHODS]),
   args: z.array(z.unknown()).max(4), operationId: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
-const runSchema = z.object({ threadId: z.string().optional(), ephemeral: z.boolean().optional(), cwd: z.string(), prompt: z.string().max(500_000), clientUserMessageId: z.string().optional(),
+const runSchema = z.object({ safetyChoiceId: z.string().uuid().optional(), threadId: z.string().optional(), ephemeral: z.boolean().optional(), cwd: z.string(), prompt: z.string().max(500_000), clientUserMessageId: z.string().optional(),
   developerInstructions: z.string().optional(), threadTitle: z.string().optional(), model: z.string().optional(), effort: z.string().optional(),
   projectId: z.string().optional(), projectName: z.string().optional(), projectRoots: z.array(z.string()).max(1000).optional(), projectBinding: z.literal("none").optional(),
   collaborationMode: z.enum(["default", "plan"]).optional(), outputSchema: z.record(z.string(), z.unknown()).optional(),
@@ -50,7 +51,7 @@ const runSchema = z.object({ threadId: z.string().optional(), ephemeral: z.boole
 const metadataObservation = z.object({ timeoutMs: z.number().int().positive().max(120000), purpose: z.literal("status").optional() }).strict().optional();
 const observationSchema = z.object({ includeTurns: z.literal(false), timeoutMs: z.number().int().positive().max(120000), purpose: z.literal("status").optional() }).strict().optional();
 const queueAddSchema = z.object({ threadId: z.string().min(1), prompt: z.string().max(500000), clientUserMessageId: z.string().min(1), enqueueOnly: z.boolean().optional() }).strict();
-const queuedRunSchema = runSchema.omit({ prompt: true }).extend({ threadId: z.string().min(1), queuedSubmissionId: z.string().optional(), acceptedTurnId: z.string().optional(), observeOnly: z.boolean().optional() });
+const queuedRunSchema = runSchema.omit({ prompt: true, safetyChoiceId: true }).extend({ threadId: z.string().min(1), queuedSubmissionId: z.string().optional(), acceptedTurnId: z.string().optional(), observeOnly: z.boolean().optional() });
 const capacitySchema = z.object({ threadId: z.string().min(1), failedTurnId: z.string().min(1), clientUserMessageId: z.string().min(1) }).strict();
 const recoverySchema = z.object({ threadId: z.string().min(1), failedTurnId: z.string().min(1), lifecycle: z.object({ restoring: z.boolean().optional(), archiveConfirmed: z.boolean().optional() }).strict().optional() }).strict();
 const writes = new Set(["updateThreadSettings", "run", "steer", "submitThreadMessage", "stop", "interruptTurn", "setGoal", "clearGoal", "addQueuedSubmission", "deleteQueuedSubmission", "runQueuedSubmission", "resumeAfterCapacity", "recoverSystemError"]);
@@ -249,7 +250,7 @@ export class PeerExecutionService {
         if (error instanceof CodexThreadStateError) throw new PeerError("thread-state", error.message, {
           code: error.code, threadId: error.threadId, lastTurnFailure: error.lastTurnFailure, systemRecovery: error.systemRecovery });
         if (error instanceof CodexRunAdmissionError) throw new PeerError("run-admission", "Native admission rejected this input before submission", { reason: error.reason });
-        if (error instanceof CodexTurnExecutionError) throw new PeerError("turn-failed", "The native turn ended without success", { status: error.status, failureCode: error.failureCode });
+        if (error instanceof CodexTurnExecutionError) throw new PeerError("turn-failed", "The native turn ended without success", { status: error.status, failureCode: error.failureCode, safety: safeDiagnostic(error.safety) });
         if (error instanceof CodexInterventionError) throw new PeerError("intervention", error.message);
         diagnostic("peer.execution.failed", { hostId: this.options.nativeHostId ?? "local", code: "native-failed", phase: "execution", status: error instanceof Error ? error.name : "unknown" }, "warn");
         throw new PeerError("native-failed", "The device rejected the operation; inspect Codex on the device");
@@ -383,7 +384,9 @@ export class PeerExecutionService {
         case "getGoal": return backend.getGoal(args[0]);
         case "readThreadSnapshot": {
           const snapshot = await backend.readThreadSnapshot(args[0]);
-          return { ...snapshot, turns: snapshot.turns.map(turn => ({ ...turn, messages: turn.messages.map(item => ({ ...item,
+          const { safetyOptions, ...view } = snapshot;
+          return { ...view, ...(safetyOptions && call.grant.scope === "device" && !call.grant.delegation
+            && !call.grant.threadId && !this.description.thread ? { safetyOptions } : {}), turns: snapshot.turns.map(turn => ({ ...turn, messages: turn.messages.map(item => ({ ...item,
             ...(item.clientUserMessageId ? { clientUserMessageId: this.receipts.originalSource(item.clientUserMessageId, principalKey, snapshot.state.threadId) } : {})
           })) })) };
         }
@@ -407,6 +410,9 @@ export class PeerExecutionService {
       : method === "runQueuedSubmission" ? queuedRunSchema.parse(args[0])
       : method === "resumeAfterCapacity" ? capacitySchema.parse(args[0])
       : method === "recoverSystemError" ? recoverySchema.parse(args[0]) : undefined;
+    if (nativeInput && "safetyChoiceId" in nativeInput && nativeInput.safetyChoiceId
+      && (method !== "run" || !nativeInput.threadId || nativeInput.ephemeral || call.grant.scope !== "device"
+        || call.grant.threadId || this.description.thread || call.grant.delegation)) throw new PeerError("scope", "Invalid safety continuation");
     const fresh = method === "run" && !nativeInput?.threadId;
     if (fresh && (call.grant.scope !== "device" || call.grant.delegation || this.description.thread))
       throw new PeerError("scope", "Starting a new native thread requires a device grant");

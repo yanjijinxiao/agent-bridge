@@ -49,6 +49,37 @@ function fixture(t: TestContext) {
   return { state, snapshot, sub, updates, texts, save, read, create, failUpdates: (fail: boolean) => { failUpdate = fail; } };
 }
 
+test("policy failure retires a legacy recovery notice and suppresses partial answer and delayed success", async t => {
+  const f = fixture(t);
+  const old = { turnId: "turn", phase: "recovered" as const, attempts: 1, message: "会话已恢复", updatedAt: 1 };
+  f.snapshot.state.lastTurnFailure = { turnId: "turn", code: "safety-blocked",
+    safety: { domain: "cyber", source: "file_content", topic: "risky_cybersecurity_activities" } };
+  f.save({ ...f.state, runtimeRecovery: old });
+  let recoveries = 0, observations = 0;
+  const hub = f.create({ onSystemError() { recoveries++; }, onRecoveryObservation() { observations++; } });
+  const status = await hub.synchronize("binding");
+  await hub.systemRecoveryNotice({hostId:"local",threadId:"thread",turnId:"turn"}, old);
+  assert.equal(recoveries, 0);
+  assert.equal(observations, 1);
+  assert.equal(status.runtimeRecovery, undefined);
+  assert.equal(hub.status("binding").runtimeRecovery, undefined);
+  assert.equal(f.updates.length,1);
+  assert.match(f.updates[0].text, /文件内容.*网络安全风险/);
+  assert.doesNotMatch(f.updates[0].text, /在的，你说|会话已恢复|受控恢复/);
+});
+
+test("a later completed native turn retires recovery text from a different failed turn", async t => {
+  const f = fixture(t);
+  f.save({ ...f.state, completed:["turn"], delivered:["turn"], checkpoint:undefined,
+    runtimeRecovery: { turnId:"previous", phase:"recovered", attempts:1, message:"会话已恢复", updatedAt:1 } });
+  f.snapshot.state.runtimeStatus = "idle";
+  delete f.snapshot.state.lastTurnFailure;
+  f.snapshot.turns[0].status = "completed";
+  const hub = f.create();
+  assert.equal((await hub.synchronize("binding")).runtimeRecovery,undefined);
+  assert.equal(f.updates.length,0);
+});
+
 test("systemError settles an explicitly failed tracked turn on the original card exactly once", async t => {
   const f = fixture(t), hub = f.create();
   await hub.refresh();

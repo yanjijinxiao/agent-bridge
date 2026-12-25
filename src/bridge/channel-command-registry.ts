@@ -125,6 +125,7 @@ export const CHANNEL_COMMAND_REGISTRY = [
       "summary": "选择并绑定会话，自动跟随进展。",
       "description": "使用当前列表的 R编号自动携带主机；手工绑定时，--host 填详情中的主机 ID。绑定会回看历史并跟随原生进展，不启动新任务。",
       "details": [
+        "安全说明可用 /session safety 查询。仅在主动选择有效的官方建议后创建分支，保留原会话。",
         "兼容写法：/session new ...（含 /s new）等同 /new ...。"
       ],
       "terminal": {

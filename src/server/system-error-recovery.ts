@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CodexBridgeBackend, CodexThreadSnapshot, CodexThreadState } from "../codex/backend.js";
 import { readJsonFile, writeJsonFile } from "../state/json-store.js";
-import { codexFailureSummary } from "../codex/turn-failure.js";
+import { isSafetyFailure, codexFailureSummary } from "../codex/turn-failure.js";
 
 export type SystemRecoveryScope = { hostId: string; threadId: string; turnId: string };
 const recordSchema = z.object({
@@ -54,12 +54,17 @@ export class SystemErrorRecoveryCoordinator {
   }
   offer(snapshot: CodexThreadSnapshot, hostId: string): void {
     const scope = this.scope(snapshot, hostId);
+    const failure = snapshot.state.lastTurnFailure;
     const scopes = scope ? [scope] : Object.values(this.records).filter(row => row.hostId === hostId && row.threadId === snapshot.state.threadId
       && (row.restoreActive || ["recovering", "waiting"].includes(row.phase)
-        || ["failed", "deferred"].includes(row.phase) && snapshot.state.lastTurnFailure?.turnId === row.turnId));
+        // Older releases recorded an idle daemon as recovered despite the
+        // same failed policy turn. Only retire that exact historical record.
+        || failure?.turnId === row.turnId && (["failed", "deferred"].includes(row.phase)
+          || row.phase === "recovered" && isSafetyFailure(failure.code))));
     for (const target of scopes) {
       const { lastTurnFailure, runtimeStatus } = snapshot.state;
       const previous = this.records[key(target)];
+      if (!previous?.restoreActive && this.retireSafety(target, snapshot.state)) continue;
       // A provider 429 ends the turn. Polling that same failure cannot lift
       // the limit. Preserve native compensation and read-only reconciliation
       // of an interrupted repair, including entries from earlier releases.
@@ -72,7 +77,7 @@ export class SystemErrorRecoveryCoordinator {
   private scope(snapshot: CodexThreadSnapshot, hostId: string): SystemRecoveryScope | undefined {
     const s = snapshot.state, failure = s.lastTurnFailure;
     if (s.persistence !== "active" || s.runtimeStatus !== "systemError" || s.internal || !failure
-      || failure.code === "model-capacity") return;
+      || isSafetyFailure(failure.code) || failure.code === "model-capacity") return;
     return { hostId, threadId: s.threadId, turnId: failure.turnId };
   }
   request(scope: SystemRecoveryScope, callerGuard?: () => void): Promise<CodexThreadState | undefined> {
@@ -103,6 +108,16 @@ export class SystemErrorRecoveryCoordinator {
       : reconcileOnly ? this.reconcile(scope, guard, sourceGuard) : this.recover(scope, guard, sourceGuard)).finally(() => { if (this.pending.get(id) === work) this.pending.delete(id); this.cancelled.delete(id); });
     this.pending.set(id, work); return work;
   }
+  // A previous release may already owe the daemon an unarchive. Finish that
+  // compensation, but never treat a policy rejection as a repaired runtime.
+  private retireSafety(scope: SystemRecoveryScope, state?: CodexThreadState): boolean {
+    if (state?.threadId !== scope.threadId || !isSafetyFailure(state.lastTurnFailure?.code)) return false;
+    const row = this.records[key(scope)];
+    if (row?.restoreActive) return false;
+    if (row && row.phase !== "cancelled") this.save({ ...row, phase: "cancelled", updatedAt: this.now(),
+      message: "安全检查已结束本轮，原绑定保留，未重发。" });
+    return true;
+  }
   private async recover(scope: SystemRecoveryScope, guard: () => void, sourceGuard: () => void): Promise<CodexThreadState | undefined> {
     const backend = this.options.backend();
     guard();
@@ -121,6 +136,7 @@ export class SystemErrorRecoveryCoordinator {
         return;
       }
       guard();
+      if (this.retireSafety(scope, snapshot?.state)) return;
       if (snapshot && (snapshot.state.threadId !== scope.threadId || snapshot.state.persistence !== "active"
         || snapshot.state.lastTurnFailure?.turnId !== scope.turnId && !["idle", "active"].includes(snapshot.state.runtimeStatus))) {
         const cancelled = { ...previous, phase: "cancelled" as const, updatedAt: this.now(),
@@ -141,13 +157,16 @@ export class SystemErrorRecoveryCoordinator {
     const row: SystemRecoveryStatus = { ...scope, attempts, phase: "recovering", updatedAt: this.now(),
       nextAt: this.now() + (attempts === 3 ? 15 * 60_000 : this.options.cooldownMs ?? 60_000),
       message: "检测到 systemError，正在核对原生状态并尝试原会话重载；历史和绑定保留，旧消息未重发。" };
+    // Persist handoff intent before awaiting I/O, but publish only after
+    // confirming that the failed turn is eligible for recovery.
     this.save(row);
-    this.publish(row, undefined, sourceGuard);
     let state: CodexThreadState | undefined;
     try {
       const before = await backend.readThreadSnapshot?.(scope.threadId, scope.hostId);
       guard();
       const s = before?.state;
+      if (this.retireSafety(scope, s)) return;
+      this.publish(row, undefined, sourceGuard);
       if (s?.threadId === scope.threadId && s.persistence === "active" && ["idle", "active"].includes(s.runtimeStatus)) {
         row.phase = "recovered"; row.message = "原生核对已确认系统状态恢复；旧消息未重发。";
         row.updatedAt = this.now(); this.save(row); this.publish(row, s, sourceGuard); return s;
@@ -170,6 +189,7 @@ export class SystemErrorRecoveryCoordinator {
       const observed = await backend.readThreadSnapshot?.(scope.threadId, scope.hostId);
       guard();
       const actual = observed?.state;
+      if (this.retireSafety(scope, actual)) return;
       const recovered = actual?.threadId === scope.threadId && actual.persistence === "active"
         && ["idle", "active"].includes(actual.runtimeStatus);
       if (recovered) {
@@ -213,6 +233,7 @@ export class SystemErrorRecoveryCoordinator {
       await backend.recoverSystemError?.({ threadId: scope.threadId, failedTurnId: scope.turnId, assertCurrent: guard,
         lifecycle: this.lifecycle(row, guard, true) }, scope.hostId);
       const actual = (await backend.readThreadSnapshot?.(scope.threadId, scope.hostId))?.state;
+      if (!row.restoreActive && this.retireSafety(scope, actual)) return;
       if (!row.restoreActive && actual?.threadId === scope.threadId && actual.persistence === "active"
         && ["idle", "active"].includes(actual.runtimeStatus)) {
         row.phase = "recovered"; state = actual; row.message = "原生已确认原会话活动状态和系统状态恢复；历史与绑定保留，旧消息未重发。";
@@ -229,6 +250,7 @@ export class SystemErrorRecoveryCoordinator {
       const snapshot = await this.options.backend().readThreadSnapshot?.(scope.threadId, scope.hostId);
       guard();
       const actual = snapshot?.state;
+      if (this.retireSafety(scope, actual)) return;
       if (actual?.threadId === scope.threadId && actual.persistence === "active" && ["idle", "active"].includes(actual.runtimeStatus)) {
         row.phase = "recovered"; state = actual;
         row.message = "重启后的原生状态核对已确认会话恢复；未重复重载或重发消息。";

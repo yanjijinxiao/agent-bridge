@@ -18,7 +18,7 @@ export const RUNTIME_COMMAND_TARGETS = {
 
 export function runtimeCommandTarget(command: ChannelCommand): CommandTarget {
   if (command.name === "session" && /^new(?:\s|$)/i.test(command.arg.trim())) return "catalog";
-  if (command.name === "session" && /^(?:rename|close)(?:\s|$)/i.test(command.arg.trim())) return "binding";
+  if (command.name === "session" && /^(?:rename|close|safety)(?:\s|$)/i.test(command.arg.trim())) return "binding";
   if (command.name === "queue" && /^(?:list|cancel(?:\s|$))/.test(command.arg.trim())) return "record";
   return RUNTIME_COMMAND_TARGETS[command.name as CommandName] ?? "gateway";
 }

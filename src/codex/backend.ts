@@ -2,7 +2,8 @@ import type { CodexWriteGuard } from "./write-guard.js";
 import type { CodexAccountBalance } from "./account-balance.js";
 import type { CodexApprovalHandler, CodexApprovalResultHandler } from "./approval.js";
 import type { CodexExecSandbox } from "./sandbox.js";
-import { codexFailureCode, type CodexFailureCode } from "./turn-failure.js";
+import type { SafetyDiagnostic, SafetyFork, SafetyOption } from "./safety-recourse.js";
+import { isSafetyFailure, codexFailureCode, type CodexFailureCode } from "./turn-failure.js";
 import type { CodexTurnRecovery } from "./turn-recovery.js";
 import type { AgentBackendId } from "../agents/catalog.js";
 import type { RuntimeResource } from "../agents/contracts.js";
@@ -61,7 +62,7 @@ export type CodexThreadState = {
   activeFlags: CodexThreadActiveFlag[];
   latestTurnStatus?: CodexTurnStatus;
   /** Only the current failed tail, normalized at the native boundary; no raw provider body. */
-  lastTurnFailure?: { turnId: string; code: CodexFailureCode };
+  lastTurnFailure?: { turnId: string; code: CodexFailureCode; safety?: SafetyDiagnostic };
   /** Nonterminal native error observation, scoped to the exact active turn. */
   recovery?: CodexTurnRecovery;
   activeTurnId?: string;
@@ -107,7 +108,7 @@ export function canRecoverSystemError(snapshot: CodexThreadSnapshot, failedTurnI
   const s = snapshot.state, tail = snapshot.turns.at(-1);
   return s.persistence === "active" && ["systemError", "notLoaded"].includes(s.runtimeStatus) && !s.internal
     && !s.activeTurnId && !s.pendingTurnWithoutId && !s.activeFlags.length
-    && s.lastTurnFailure?.turnId === failedTurnId && tail?.id === failedTurnId && tail.status === "failed"
+    && !isSafetyFailure(s.lastTurnFailure?.code) && s.lastTurnFailure?.turnId === failedTurnId && tail?.id === failedTurnId && tail.status === "failed"
     && !snapshot.turns.some(turn => turn.status === "inProgress");
 }
 
@@ -240,7 +241,7 @@ export function assertQueueAdmissionCurrent(input: Pick<CodexQueueAddInput, "ass
 }
 export class CodexTurnExecutionError extends Error {
   readonly failureCode: CodexFailureCode;
-  constructor(readonly status: "interrupted" | "failed", message: string, failureCode?: CodexFailureCode) {
+  constructor(readonly status: "interrupted" | "failed", message: string, failureCode?: CodexFailureCode, readonly safety?: SafetyDiagnostic) {
     super(message); this.name = "CodexTurnExecutionError";
     this.failureCode = failureCode ?? codexFailureCode(message);
   }
@@ -312,6 +313,7 @@ export type CodexRunResult = {
 
 /** Create native empty metadata only; first input materialization is owned by Codex. */
 export type CodexThreadCreateInput = {
+  safetyFork?: SafetyFork;
   cwd?: string; title?: string; projectId?: string; projectName?: string;
   projectBinding?: "none"; standalone?: boolean; sourceThreadId?: string; clientUserMessageId?: string;
   assertCurrent?: CodexWriteGuard;
@@ -359,6 +361,7 @@ export type CodexUserInputResultHandler = (request: CodexUserInputRequest, resul
   reason?: CodexUserInputResultReason) => Promise<void> | void;
 
 export type CodexRunnerInput = {
+  safetyChoiceId?: string;
   prompt: string;
   /** Explicit settings chosen by an owning UI. Omission preserves native
    * thread permissions; the presence of handlers never implies an override. */
@@ -471,6 +474,8 @@ export type CodexHistoryMessage = {
 };
 
 export type CodexThreadSnapshot = {
+  /** Volatile device choices. Never persist in subscription state. */
+  safetyOptions?: SafetyOption[];
   state: CodexThreadState;
   /** Native oldest-to-newest order; a bounded window may later expand backwards. */
   turns: Array<{
@@ -620,6 +625,8 @@ export interface CodexBackendControls {
 
 export type CodexMetadataObservation = { includeTurns: false; timeoutMs: number; purpose?: "status" };
 export interface CodexAppServerBackend extends CodexBackendAdapter, Partial<CodexNativeQueue> {
+  /** Join transient recourse metadata to a read-only snapshot of the exact failed turn. */
+  decorateSafety?(snapshot: CodexThreadSnapshot): void;
   /** Deliver independently observed completion evidence to an existing local waiter. No RPC or new subscription. */
   reconcilePendingAnswer?(snapshot: CodexThreadSnapshot): void;
   readTurnActivities?(threadId: string, turnId: string): Promise<import("./public-item.js").CodexPublicActivity[]>;

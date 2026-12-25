@@ -2,6 +2,10 @@
 
 Gateway 的业务端口是 src/codex/backend.ts。Gateway 通过 connectorOnlyBackend 把逻辑主机路由到 Connector；设备侧 CodexAppServerGateway 负责原生连接角色；AppServerCodexRunner 负责原生请求、通知与精确线程/轮次；daemon/remote-host/transport 只解决服务部署和连接。桌面和纯 CLI 的业务方法相同。自定义可执行文件名不决定是否创建私有核心。
 
+## 安全事件与接续
+
+AppServerCodexRunner 在执行连接接收 turn/moderationMetadata。只有当前活动轮次的结构化通知可进入临时缓存。同轮终态与通知的安全类别一致后，历史读取连接才可按原会话合并只读分类和临时选项。通知不会进入原始输出缓存。thread/fork 使用 beforeTurnId 排除失败轮，核对 forkedFromId、父子历史、项目与活动状态。turn/start 复用普通回执和撤权校验，标明 safety_recourse_follow_up。详见[原生接续](../safety-recourse.md)。
+
 ## 事实源和生命周期
 
 原生核心保存线程、队列、目标、执行权限和运行事实。Connector 的主连接、元数据读连接、大历史读连接指向同一核心；读端口超时可以退休自身，但不停止执行核心。显式 stdio 是宿主拥有的私有连接，退出宿主会结束它，不具有独立 daemon 的重启保证。嵌入 Taskboard 借用 AccountManager 的原适配器，close 不拥有核心；独立 Taskboard 创建一个选定适配器，不启动 exec 回退。

@@ -4,6 +4,10 @@
 
 本模块是 Gateway 的唯一执行入口，同机也通过 Connector。Codex 设备复用原生适配器；源码中的 Herdr 使用同一设备授权和传输下的独立运行端口，不伪装原生 thread/turn。机器人、角色、共享、文件与展示继续共用，Connector 不运行第二套 agent 调度器。配置与操作见[功能说明](../../gateway-peers.md)，共享见[共享说明](../../peer-sharing.md)，Herdr 边界见[运行模块](agent-runtime.md)。
 
+## 安全建议的传输
+
+readThreadSnapshot 的可选 safetyOptions 仅包含设备生成的随机编号和受限标签。完整设备授权可经 createThread 携带 safetyFork，用 run 的 safetyChoiceId 消费一次对应建议。固定会话、委托共享和仅允许首次对话的主机不开放分支。旧 Connector 没有选项，新字段由严格协议校验，不能降级成空会话创建或普通提示提交。
+
 ## 边界和职责
 
 | 模块 | 职责 | 不持有的权威 |

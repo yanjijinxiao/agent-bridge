@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { CodexBridgeBackend, CodexThreadSnapshot, CodexThreadState } from "../codex/backend.js";
-import { codexFailureSummary } from "../codex/turn-failure.js";
+import { isSafetyFailure, codexFailureSummary } from "../codex/turn-failure.js";
 import { codexRecoverySummary } from "../codex/turn-recovery.js";
 import { confirmedIdleAnswer } from "../codex/native-turn-lifecycle.js";
 import type { ChannelTextClient } from "../channels/types.js";
@@ -244,7 +244,7 @@ export class ThreadEventHub {
     const pending = (matching?.terminalPending ? 1 : 0) + Object.keys(matching?.pendingTerminals ?? {}).length
       + (matching?.repairTurnId && matching.repairTurnId !== matching.terminalPending?.turnId ? 1 : 0);
     return { status, lastAttemptAt: matching?.lastAttemptAt, lastSyncedAt: matching?.lastSyncedAt,
-      ...(matching?.runtimeRecovery ? { runtimeRecovery: { turnId: matching.runtimeRecovery.turnId, phase: matching.runtimeRecovery.phase,
+      ...(matching?.runtimeRecovery && !isSafetyFailure(matching.runtime?.lastTurnFailure?.code) ? { runtimeRecovery: { turnId: matching.runtimeRecovery.turnId, phase: matching.runtimeRecovery.phase,
         attempts: matching.runtimeRecovery.attempts, message: matching.runtimeRecovery.message, updatedAt: matching.runtimeRecovery.updatedAt } } : {}),
       snapshotAt: matching?.observedAt, runtime: matching?.runtime, failure: matching?.syncFailure,
       ...(matching?.inputRecoveryFailure ? { inputRecoveryFailure: matching.inputRecoveryFailure } : {}),
@@ -436,8 +436,9 @@ export class ThreadEventHub {
           await this.stream(sub).flush();
         }
         if (runtime.runtimeStatus === "systemError" && runtime.persistence === "active") {
-          if (!inputRecoveryFailure) this.options.onSystemError?.(sub, snapshot);
-          this.failSync(sub, { code: "unavailable", message: [inputRecoveryFailure
+          const safety = isSafetyFailure(runtime.lastTurnFailure?.code);
+          if (!inputRecoveryFailure && !safety) this.options.onSystemError?.(sub, snapshot);
+          this.failSync(sub, { code: "unavailable", message: [safety ? "Codex 报告 systemError，安全检查已结束本轮。原绑定保留，未自动重载或重发。" : inputRecoveryFailure
             ? "会话处于系统错误状态（systemError）；旧输入回执尚未核对完成，暂未启动自动重载。"
             : runtime.lastTurnFailure?.code === "rate-limit"
             ? "上游限流已结束此轮。会话绑定已保留，可稍后发送新消息。"
@@ -445,7 +446,7 @@ export class ThreadEventHub {
             ? runtime.lastTurnFailure ? "会话处于系统错误状态（systemError）；已进入受控恢复检查，绑定保留，旧消息未重发。"
               : "会话处于系统错误状态（systemError）；缺少可信失败轮次，暂不能自动重载，绑定保留。"
             : "会话处于系统错误状态（systemError）；绑定已保留，未自动恢复或重发任务。",
-            ...(runtime.lastTurnFailure ? [`上一轮失败原因：${codexFailureSummary(runtime.lastTurnFailure.code)}`] : []),
+            ...(runtime.lastTurnFailure ? [`上一轮失败原因：${codexFailureSummary(runtime.lastTurnFailure.code, runtime.lastTurnFailure.safety)}`] : []),
             ...(this.options.onSystemError ? [] : ["请在对应 Codex 后端原会话中查看并处理错误。"])
           ].join("\n") });
         } else if (["archived", "missing"].includes(runtime.persistence) || runtime.runtimeStatus === "systemError") {
@@ -696,8 +697,15 @@ export class ThreadEventHub {
     const state = this.state(sub);
     const previousPersistence = state.runtime?.persistence;
     state.runtime = snapshot.state;
+    // Old installations can retain a "recovered" notice for a failed
+    // turn even after a different native turn has already completed.
+    const tail = snapshot.turns.at(-1);
+    if (isSafetyFailure(snapshot.state.lastTurnFailure?.code)
+      || state.runtimeRecovery?.phase === "recovered" && tail?.status === "completed" && tail.id !== state.runtimeRecovery.turnId)
+      delete state.runtimeRecovery;
     this.options.onThreadState?.(sub, snapshot.state, previousPersistence);
-    if (snapshot.state.runtimeStatus !== "systemError") this.options.onRecoveryObservation?.(sub, snapshot);
+    if (snapshot.state.runtimeStatus !== "systemError" || isSafetyFailure(snapshot.state.lastTurnFailure?.code))
+      this.options.onRecoveryObservation?.(sub, snapshot);
     if (snapshot.state.activeTurnId && this.options.holdsCapacityStart?.({ hostId: sub.hostId,
       threadId: sub.threadId, turnId: snapshot.state.activeTurnId })) return;
     state.observedAt = new Date().toISOString();
@@ -855,8 +863,8 @@ export class ThreadEventHub {
         const final = turn.messages.filter((message) => message.role === "assistant" && message.kind !== "progress")
           .map((message) => message.text).join("\n\n");
         const failure = snapshot.state.lastTurnFailure;
-        await this.finish(sub, turn.id, final || (turn.status === "failed" && failure?.turnId === turn.id
-          ? `${codexFailureSummary(failure.code)}\n原生轮次已确认失败；Gateway 未重新执行任务或切换模型。`
+        await this.finish(sub, turn.id, (failure?.turnId === turn.id && isSafetyFailure(failure.code) ? "" : final) || (turn.status === "failed" && failure?.turnId === turn.id
+          ? `${codexFailureSummary(failure.code, failure.safety)}\n原生轮次已确认失败；Gateway 未重新执行任务或切换模型。`
           : turn.status === "completed" ? "任务已完成。" : "任务已停止或执行失败。"),
           Boolean(state.turnId && state.completed.includes(state.turnId)), { outcome: turn.status });
       }
@@ -915,9 +923,9 @@ export class ThreadEventHub {
     if (hasDeliveredCard(state.checkpoint) && !sub.client.resumableTextStream && !this.streams.has(sub.key)) return;
     if (failure.code === "model-capacity"
       && this.options.onCapacityFailure?.({ hostId: sub.hostId, threadId: sub.threadId, turnId })) return;
-    const partial = visibleText(turn.messages.filter(message => message.role === "assistant" && message.kind !== "progress")
+    const partial = isSafetyFailure(failure.code) ? "" : visibleText(turn.messages.filter(message => message.role === "assistant" && message.kind !== "progress")
       .map(message => message.text).join("\n\n")).trim();
-    const text = state.terminalPending?.text ?? [codexFailureSummary(failure.code),
+    const text = state.terminalPending?.text ?? [codexFailureSummary(failure.code, failure.safety),
       "原生轮次已确认失败；Gateway 未重新执行任务或切换模型。",
       ...(partial ? [`已生成的回复（本轮未成功完成）：\n\n${partial}`] : [])].join("\n\n");
     await this.finish(sub, turnId, text, false, { recoverBootstrap: force,
@@ -1009,6 +1017,7 @@ export class ThreadEventHub {
       if (this.stopped || !this.isLive(sub)) return;
       assertSource?.();
       const state = this.state(sub), previous = state.runtimeRecovery;
+      if (isSafetyFailure(verifiedState?.lastTurnFailure?.code) || isSafetyFailure(state.runtime?.lastTurnFailure?.code)) return;
       const checkpoint = previous?.turnId === progress.turnId ? previous.checkpoint : undefined;
       const ongoing = ["recovering", "restoring", "waiting"].includes(progress.phase);
       // Older records already contain both the acknowledged card and the status

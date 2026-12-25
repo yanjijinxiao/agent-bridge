@@ -218,7 +218,10 @@ export class CodexAppServerGateway implements CodexBridgeBackend {
       // clients of the same daemon. Never create a writer just to observe history.
       const writer = hostId === "local" ? this.appServer : this.remoteAppServers.get(hostId);
       const snapshot = await this.historyReader.snapshot(threadId, hostId, Math.min(this.options.timeoutMs ?? 15000, 15000));
-      if (!this.closed) writer?.reconcilePendingAnswer?.(snapshot);
+      if (!this.closed) {
+        writer?.reconcilePendingAnswer?.(snapshot);
+        writer?.decorateSafety?.(snapshot);
+      }
       return snapshot;
     });
   }

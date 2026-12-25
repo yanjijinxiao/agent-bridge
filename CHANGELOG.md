@@ -2,6 +2,11 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.9] - 2026-12-25
+
+- Keep a rejected Codex turn separate from a connection failure. An idle session no longer produces a recovery notice for that rejection.
+- Added `/session safety` for the controller to inspect the latest rejection. When Codex offers a supported alternative, explicitly choosing it creates a verified branch in the same workspace and submits that choice once. The original conversation stays intact.
+
 ## [0.7.8] - 2026-12-22
 
 - Fixed misleading admission errors when a request was saved but its confirmation could not be delivered. Replies distinguish registration failures from unconfirmed delivery and no longer expose internal error details.

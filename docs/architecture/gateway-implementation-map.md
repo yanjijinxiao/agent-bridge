@@ -8,6 +8,10 @@
 
 历史要求及取消/取代关系从 [session 索引](session-requirements.md)追溯。除通用 Gateway/Codex 清单外，Herdr 的 HDR-01～HDR-20 使用独立精确测试清单，下方补充其职责映射，不另建业务状态权威。
 
+## 安全拒绝与分支接续
+
+REC-01.6 至 REC-01.8 的事件来源是执行连接。src/codex/safety-recourse.ts 核验并保留当轮建议，src/bridge/safety-diagnostics.ts 记录分类及短期操作资格，src/bridge/service.ts 复用原有绑定和输入提交流程。src/server/thread-event-hub.ts 和 system-error-recovery.ts 负责清理过时的恢复展示并保护未完成的归档补偿。[原生协议与验证边界](safety-recourse.md)
+
 ## 主链路
 
 当前 Connector 负责到执行主机的连接与传输；Gateway 的来源、角色、绑定和投递职责共用。以下原生轮次链路描述 Codex 分支；Herdr App/TUI 的终端输入走同一 Bridge 入口后的运行适配器、RuntimeObservationController 和独立交接回执，不能套用 Codex turn/queue 或通过终端按键模拟审批。详见[运行接口模块](modules/agent-runtime.md)。

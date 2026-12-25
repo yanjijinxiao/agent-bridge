@@ -23,6 +23,7 @@ import { desktopProjectHint, desktopSessionMembership, nativeSessionPresentation
 import { CodexNativeRequestError } from "./connection-errors.js";
 import type { NativeInteractionObserver, NativeApproval, NativeUserInput } from "./interactions.js";
 import { NativeAsyncQuestions } from "./native-async-questions.js";
+import { SafetyRecourse, type SafetyDiagnostic, type SafetyFork } from "./safety-recourse.js";
 import { codexFailureCode, lastCodexTurnFailure, type CodexFailureCode } from "./turn-failure.js";
 import { codexTurnRecovery, codexRecoverySummary, type CodexTurnRecovery } from "./turn-recovery.js";
 import { readDesktopSessionCatalog, isDesktopCatalogThread } from "./desktop-session-catalog.js";
@@ -137,6 +138,7 @@ type TurnCompletion = {
   raw: string;
   error?: string;
   failureCode?: CodexFailureCode;
+  safety?: SafetyDiagnostic;
 };
 
 type TurnWaiter = {
@@ -211,6 +213,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
   private readonly turnWaiters = new Map<string, TurnWaiter>();
   private readonly turnEvents = new Map<string, DiagnosticTail>();
   private readonly turnTexts = new Map<string, { text: string; unphasedItemId?: string }>();
+  private readonly safety = new SafetyRecourse();
   private readonly completedTurns = new Map<string, TurnCompletion>();
   private readonly turnStreams = new Map<string, TurnStream>();
   private readonly queuedTurnEvents = new Map<string, QueuedTurnEvent[]>();
@@ -299,6 +302,10 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
   private async runNativeTurn(input: CodexRunnerInput & Partial<Pick<CodexQueuedRunInput, "queuedSubmissionId" | "clientUserMessageId" | "onQueueStarting">>, resume?: CodexCapacityResumeInput): Promise<CodexRunResult> {
     await this.ensureConnected();
     input.assertCurrent?.();
+    if (input.safetyChoiceId && (resume || input.queuedSubmissionId || !input.threadId || input.ephemeral || input.nativeSettings
+      || input.imagePaths?.length || input.model || input.sandbox || input.outputSchema || input.collaborationMode || !input.assertCurrent))
+      throw Error("Invalid safety continuation settings");
+    if (input.safetyChoiceId) this.safety.assertPending(input.threadId!, input.safetyChoiceId);
 
     if (input.threadId) {
       try {
@@ -471,6 +478,11 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
           if (queue.data.length || queue.nextCursor) throw new Error("Native queue takes precedence over capacity recovery");
           resume.assertCurrent();
         }
+        if (input.safetyChoiceId) {
+          const target = await this.safetyBoundary(threadId, input.cwd);
+          const text = this.safety.take(threadId, input.safetyChoiceId, target.latest, target.state.projectId);
+          Object.assign(turnParams, { input: [{ type: "text", text, text_elements: [] }], turnTrigger: "safety_recourse_follow_up" });
+        }
         turnResponse = await guardNativeWrite(input.assertCurrent, () => this.request("turn/start", turnParams)) as Record<string, unknown>;
       }
     } catch (error) {
@@ -492,6 +504,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     // JSONL notifications can complete this exact turn before its start RPC
     // continuation runs. The acknowledgement must not resurrect terminal state.
     if (!this.completedTurns.has(turnKey(threadId, turnId))) {
+      this.safety.started(threadId, turnId);
       this.activeTurns.set(threadId, turnId);
       const previousState = this.threadStates.get(threadId);
       this.threadStates.set(threadId, {
@@ -726,12 +739,61 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       .slice(0, limit);
   }
 
+  // Use the unfiltered native tail. The display snapshot can omit an
+  // incompletely reconstructed turn, which is not proof of a safe boundary.
+  private async safetyBoundary(threadId: string, cwd: string, fork?: SafetyFork) {
+    const queue = await this.listQueuedSubmissions(threadId);
+    if (queue.data.length || queue.nextCursor || await this.getGoal(threadId))
+      throw Error("Cannot continue with native queue or goal");
+    const state = await this.inspectThread(threadId);
+    const page = await this.nativeTurns({ threadId, limit: 2, sortDirection: "desc", itemsView: "summary" });
+    const [latest, previous] = page.data;
+    if (state.threadId !== threadId || state.persistence !== "active" || state.internal || state.cwd !== cwd
+      || !(fork ? ["idle", "notLoaded", "systemError"] : ["idle", "notLoaded"]).includes(state.runtimeStatus)
+      || state.activeTurnId || state.pendingTurnWithoutId || state.activeFlags.length || this.activeTurns.has(threadId)
+      || this.unconfirmedStarts.has(threadId) || state.latestTurnStatus === "inProgress"
+      || [...this.nativeQueueOrigins.values()].some(origin => origin.threadId === threadId)
+      || (page.data.length < 2 && page.nextCursor) || page.data.some(t => !isRecord(t) || typeof t.id !== "string" || !t.id
+        || !["completed", "failed", "interrupted"].includes(String(t.status)) || t.completedAt === null))
+      throw Error("Unconfirmed native safety boundary");
+    if (fork && (!isRecord(latest) || latest.id !== fork.turnId || latest.status !== "failed"
+      || codexFailureCode(latest.error) !== "safety-blocked")) throw Error("Safety turn changed");
+    return { state, latest: isRecord(latest) ? latest.id as string : undefined,
+      previous: isRecord(previous) ? previous.id as string : undefined };
+  }
+
+  private async createSafetyFork(input: CodexThreadCreateInput, fork: SafetyFork): Promise<CodexThreadState> {
+    if (!input.cwd || input.sourceThreadId !== fork.threadId || input.standalone || !input.assertCurrent)
+      throw Error("Missing safety source");
+    const source = await this.safetyBoundary(fork.threadId, input.cwd, fork);
+    if (source.state.projectId !== input.projectId) throw Error("Safety project changed");
+    input.assertCurrent();
+    const choice = this.safety.consume(fork);
+    const result = await guardNativeWrite(input.assertCurrent, () => this.request("thread/fork", {
+      threadId: fork.threadId, beforeTurnId: fork.turnId, ephemeral: false, excludeTurns: true
+    })) as Record<string, unknown>;
+    const child = result.thread;
+    if (!isRecord(child) || typeof child.id !== "string" || !child.id || child.id === fork.threadId
+      || child.forkedFromId !== fork.threadId || child.ephemeral || child.attachedToThreadId) throw Error("Unconfirmed native fork");
+    this.subscribedThreads.add(child.id);
+    const target = await this.safetyBoundary(child.id, input.cwd);
+    const after = await this.safetyBoundary(fork.threadId, input.cwd, fork);
+    if (target.latest !== source.previous || after.previous !== source.previous
+      || target.state.projectId !== input.projectId || after.state.projectId !== input.projectId)
+      throw Error("Native fork cutoff or project changed");
+    input.assertCurrent();
+    this.safety.attach(child.id, choice, target.latest, input.projectId);
+    await input.onThreadCreated?.(child.id);
+    return target.state;
+  }
+
   async createThread(input: CodexThreadCreateInput): Promise<CodexThreadState> {
     if (!input.cwd || !path.isAbsolute(input.cwd)) throw new Error("A confirmed absolute workspace is required to create a thread");
     this.operationLeases++;
     let threadId: string | undefined;
     try {
       await this.ensureConnected();
+      if (input.safetyFork) return await this.createSafetyFork(input, input.safetyFork);
       // Metadata-only creation selects an existing native project. Never let a
       // stale selection create a replacement project as ordinary execution can.
       let projectId: string | undefined;
@@ -1093,12 +1155,15 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
         messages: parseThreadHistory({ turns: [turn] })
       })) };
       this.reconcileObservedTerminal(snapshot, turns.find(turn => turn.id === activeAtRead), activeAtRead);
+      this.decorateSafety(snapshot);
       return snapshot;
     } finally {
       this.operationLeases--;
       await this.recyclePrivateTransportIfIdle();
     }
   }
+
+  decorateSafety(snapshot: CodexThreadSnapshot): void { this.safety.decorate(snapshot); }
 
   reconcilePendingAnswer(snapshot: CodexThreadSnapshot): void {
     const { threadId } = snapshot.state;
@@ -2160,6 +2225,14 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
   }
 
   private handleNotification(method: string, params: Record<string, unknown>, raw: string): void {
+    // This event is ephemeral and may contain private rewritten prompts. It
+    // must not enter the ordinary raw turn-event buffer or progress stream.
+    if (method === "turn/moderationMetadata") {
+      const { threadId, turnId } = params;
+      if (typeof threadId === "string" && typeof turnId === "string" && this.activeTurns.get(threadId) === turnId)
+        this.safety.observe(threadId, turnId, params.metadata);
+      return;
+    }
     if (method === "thread/settings/updated" && typeof params.threadId === "string" && isRecord(params.threadSettings)) {
       const settings = runtimeInfoFromThreadResponse(params.threadSettings);
       this.runtimeInfoByThread.set(params.threadId, settings);
@@ -2228,6 +2301,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       const turn = params.turn as { id?: string } | undefined;
       if (threadId && turn?.id) {
         for (const [key, pending] of this.userInputRequests) if (pending.request.threadId === threadId && pending.request.turnId !== turn.id) this.resolveUserInput(key, "withdrawn", "turn-replaced");
+        this.safety.started(threadId, turn.id);
         this.activeTurns.set(threadId, turn.id);
         this.unconfirmedStarts.delete(threadId);
       }
@@ -2410,7 +2484,9 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     this.appendTurnEvent(key, raw);
     const status = turn!.status as string; // Validated before changing any task or interaction state.
     const errorValue = turn?.error as Record<string, unknown> | undefined;
+    const safety = this.safety.finish(threadId, turnId, status === "failed" ? errorValue : undefined);
     const completion: TurnCompletion = {
+      safety,
       status,
       text: this.turnTexts.get(key)?.text ?? extractAgentMessageFromTurn(turn),
       raw: this.turnEvents.get(key)?.text() ?? "",
@@ -2430,7 +2506,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
         runtimeStatus: status === "failed" && previousState?.runtimeStatus === "systemError" ? "systemError" : "idle",
         activeFlags: [],
         ...(normalizeTurnStatus(status) ? { latestTurnStatus: normalizeTurnStatus(status) } : {}),
-        ...(status === "failed" ? { lastTurnFailure: { turnId, code: completion.failureCode! } } : {}),
+        ...(status === "failed" ? { lastTurnFailure: { turnId, code: completion.failureCode!, ...(safety ? { safety } : {}) } } : {}),
         ...(previousState?.cwd ? { cwd: previousState.cwd } : {}),
         ...(previousState?.projectId ? { projectId: previousState.projectId } : {}),
         ...(previousState?.title ? { title: previousState.title } : {}),
@@ -2506,7 +2582,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       reject(new CodexTurnExecutionError("interrupted", "Codex app-server turn was interrupted"));
       return;
     }
-    reject(new CodexTurnExecutionError("failed", completion.error ?? `Codex app-server turn ended with status ${completion.status}`, completion.failureCode));
+    reject(new CodexTurnExecutionError("failed", completion.error ?? `Codex app-server turn ended with status ${completion.status}`, completion.failureCode, completion.safety));
   }
 
   private appendTurnEvent(key: string, raw: string): void {
@@ -2848,6 +2924,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     this.queuedTurnEvents.clear();
     this.turnRecoveries.clear();
     this.turnErrorCodes.clear();
+    this.safety.clear();
     this.itemPhasesByTurn.clear();
     this.fileChangesByTurn.clear();
     this.reasoningSummariesByTurn.clear();

@@ -456,3 +456,9 @@
 {"path":"test/fixtures/audience-rollover-crash.mjs","module":"test","sha256":"ba15535956627497ee40365e4f82309b50eb3c1da687af2b9e76d51cf2791818","lines":54,"kind":"source","addedAfterBaseline":true}
 {"path":"test/taskboard-response-body.test.ts","module":"test","sha256":"10a0e6db1754427c8257e67d1a325ddd5bb047c84de2cb4f6e9d52e69631bd11","lines":35,"kind":"source","addedAfterBaseline":true}
 {"path":"test/diagnostic-projections.test.ts","module":"test","sha256":"84459be187acc50e81c6dd65ca22a300826b6a000f15f573d1a146a3575fe071","lines":64,"kind":"source","addedAfterBaseline":true}
+{"path":"docs/architecture/safety-recourse.md","module":"docs/architecture","sha256":"35d289c277d651687701f8d2131f4e76327e21f9ac2b353727e8ba809d2693dc","lines":17,"kind":"text","addedAfterBaseline":true}
+{"path":"docs/audits/2026-12-25-safety-recourse.md","module":"docs/audits","sha256":"aa7e6f61a6efe48a49f8ac842764f58f4d0711ba5c6dbc61d7ec3be722a0bcd2","lines":17,"kind":"text","addedAfterBaseline":true}
+{"path":"src/bridge/safety-diagnostics.ts","module":"src/bridge","sha256":"0b28ab0aa929d0c652ed02fecf983a74ce77a36f51929b4521a5d269c23d4eaf","lines":63,"kind":"source","addedAfterBaseline":true}
+{"path":"src/codex/safety-recourse.ts","module":"src/codex","sha256":"22da3d8aed40e9a05043a6e3582a08f292bc6aa65da9ba433b88de063d350724","lines":163,"kind":"source","addedAfterBaseline":true}
+{"path":"test/safety-recourse.test.ts","module":"test","sha256":"214771dbc6829f8274ec503e865f5d29e16bd6f8381e22174feaf1351e0ac89e","lines":281,"kind":"source","addedAfterBaseline":true}
+{"path":"test/safety-recourse-native.test.ts","module":"test","sha256":"d15413e342872e57934deddf6cfb818cc0b48ca985e6d7262a86e593a94a7f8a","lines":47,"kind":"source","addedAfterBaseline":true}

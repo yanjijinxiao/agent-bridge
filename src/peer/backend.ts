@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { peerOperationId } from "./identity.js";
 import { NativeInputReceiptObserver } from "../bridge/native-input-recovery.js";
 import type { PeerPrincipal } from "./context.js";
+import { safeDiagnostic } from "../codex/safety-recourse.js";
 import { CodexBackendCapabilityError, CodexQueueAdmissionError, CodexInterventionError, CodexThreadStateError, CodexRunAdmissionError, CodexTurnExecutionError, EXEC_BACKEND_CAPABILITIES,
   type CodexBridgeBackend, type CodexThreadState, type CodexTurnStatus, type CodexTurnObservation,
   type CodexInputReceipt, type CodexStopResult, APP_SERVER_BACKEND_CAPABILITIES } from "../codex/backend.js";
@@ -204,7 +205,7 @@ export function withPeerBackend(local: CodexBridgeBackend, registry: PeerRegistr
       }
       if (error instanceof PeerError && error.code === "turn-failed") {
         const data = error.data as any;
-        throw new CodexTurnExecutionError(data?.status === "interrupted" ? "interrupted" : "failed", error.message, data?.failureCode);
+        throw new CodexTurnExecutionError(data?.status === "interrupted" ? "interrupted" : "failed", error.message, data?.failureCode, safeDiagnostic(data?.safety));
       }
       throw error;
     } finally {
@@ -311,7 +312,15 @@ export function withPeerBackend(local: CodexBridgeBackend, registry: PeerRegistr
     submitThreadMessage: (input, hostId) => route("submitThreadMessage", [input, hostId], hostId, true, input),
     stop: (threadId, hostId, assertCurrent) => registry.isRouted(hostId)
       ? invoke<CodexStopResult>("stop", [threadId], hostId!, true, { threadId, assertCurrent }) : local.stop(threadId, hostId, assertCurrent),
-    readThreadSnapshot: (id, host) => route("readThreadSnapshot", [id, host], host),
+    readThreadSnapshot: async (id, host) => {
+      const snapshot = await route("readThreadSnapshot", [id, host], host);
+      // Hosted-only devices allow the chat's reserved thread, not forks.
+      if (host && registry.isFirstContactOnly(host) && snapshot.safetyOptions) {
+        const { safetyOptions: _, ...view } = snapshot;
+        return view;
+      }
+      return snapshot;
+    },
     getHistory: (id, host) => route("getHistory", [id, host], host),
     getHistoryPage: (id, page, host) => route("getHistoryPage", [id, page, host], host),
     getRuntimeInfo: (cwd, id, host, observation) => route("getRuntimeInfo", [cwd, id, host, observation], host),

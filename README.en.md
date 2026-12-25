@@ -215,6 +215,7 @@ Common commands:
 | `/sessions unbound` | Only sessions without a project |
 | `/sessions project` | Only current-project sessions |
 | `/session R1` | Bind and resume a session |
+| `/session safety` | Controllers can check the latest Codex safety rejection. Choosing a valid provider suggestion creates a branch in the same workspace and sends only that suggestion. The original thread is preserved. |
 | `/session THREAD_ID` | Bind directly (append --host HOST_ID for remote) |
 | `/project` | Optional project view; selection binds and switches |
 | `/project C1` | Select a discovered project (old add C1 still works) |

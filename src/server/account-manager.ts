@@ -79,6 +79,7 @@ import {
 import type { CodexAccountBalance } from "../codex/account-balance.js";
 import type { CodexApprovalDecision, CodexApprovalRequest } from "../codex/approval.js";
 import { isWorkspaceAllowed, loadConfig, type CodexImGatewayConfig } from "../state/config.js";
+import { safetyDiagnostic } from "../bridge/safety-diagnostics.js";
 import { accountStatePaths, type StatePaths } from "../state/paths.js";
 import {
   type CodexSessionCompletionMonitor,
@@ -443,6 +444,12 @@ export class AccountManager {
         return withIDEEntry(text, await this.finalIDEUrl(accountId, sessionId));
       },
       onThreadState: (sub, state, previousPersistence) => {
+        const failure = state.lastTurnFailure;
+        if (failure?.code === "safety-blocked" && failure.safety) {
+          const [accountId] = JSON.parse(sub.key) as string[];
+          safetyDiagnostic(this.storeFor(accountId).controlJournalPath,
+            { hostId: sub.hostId, threadId: state.threadId, turnId: failure.turnId }, failure.safety);
+        }
         this.observeThreadMembership(sub.hostId, state);
         // Preserve the binding and result receipts while retiring watches on an unavailable thread.
         // A later native observation can re-enable that same watch without sending any input.

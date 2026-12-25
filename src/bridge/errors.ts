@@ -1,7 +1,7 @@
 import { CodexInterventionError, CodexThreadStateError, CodexBackendCapabilityError, CodexTurnExecutionError } from "../codex/backend.js";
 import { CodexCommunicationError } from "../codex/communication-error.js";
 import { ColdPermissionError } from "../codex/cold-permission-error.js";
-import { codexFailureSummary } from "../codex/turn-failure.js";
+import { isSafetyFailure, codexFailureSummary } from "../codex/turn-failure.js";
 import { copyableChoices } from "../channels/copyable.js";
 import { ForwardingDeferredError } from "./forwarding-error.js";
 import { TurnAttachmentError } from "./turn-submission.js";
@@ -34,7 +34,7 @@ export function userFacingMessageHandlingError(error: unknown): string {
       return `[codex-im-gateway] ${codexFailureSummary(error.failureCode)}\nCodex 原生轮次已确认失败，当前没有继续重试。可稍后在原会话重试或手动选择其他模型；Gateway 未重新执行任务或切换模型。`;
     }
     return error.status === "interrupted" ? "[codex-im-gateway] Codex 本轮任务已中断；未自动重启或重发消息。"
-      : `[codex-im-gateway] ${codexFailureSummary(error.failureCode)}\n这是已确认的任务失败，不是钉钉投递失败；Gateway 未自动重试或换后端重发。`;
+      : `[codex-im-gateway] ${codexFailureSummary(error.failureCode, error.safety)}\n这是已确认的任务失败，不是钉钉投递失败；Gateway 未自动重试或换后端重发。`;
   }
   if (error instanceof CodexCommunicationError) {
     if (error.operation === "app-server/ownership" && error.submission === "not-submitted")
@@ -56,6 +56,9 @@ export function userFacingMessageHandlingError(error: unknown): string {
       case "missing":
         return copyableChoices("[codex-im-gateway] 当前 Codex session 已不存在或被删除，请选择已有会话或新建。", [{ label: "选择已有会话", value: "/sessions" }, { label: "新建会话", value: "/new" }]);
       case "system-error":
+        if (error.lastTurnFailure && isSafetyFailure(error.lastTurnFailure.code)) {
+          return "Codex 会话处于 systemError，新消息未提交，原绑定保留。上一轮" + codexFailureSummary(error.lastTurnFailure.code, error.lastTurnFailure.safety);
+        }
         if (error.lastTurnFailure?.code === "model-capacity") return [
           "[codex-im-gateway] 上一轮因模型容量不足失败，这条新消息未提交；绑定已保留。",
           "当前未安排新的容量恢复：自动恢复预算已用尽、原生状态未确认或接口暂不支持。可用 /status、/history 核对；未重发消息或切换模型。"
@@ -72,10 +75,10 @@ export function userFacingMessageHandlingError(error: unknown): string {
             cancelled: "本次恢复因会话来源或执行状态改变而停止。"
           }[error.systemRecovery];
           return ["[codex-im-gateway] 原会话仍未恢复，这条新消息尚未提交；绑定已保留。",
-            ...(error.lastTurnFailure ? [`上一轮失败原因：${codexFailureSummary(error.lastTurnFailure.code)}`] : []), status].join("\n");
+            ...(error.lastTurnFailure ? [`上一轮失败原因：${codexFailureSummary(error.lastTurnFailure.code, error.lastTurnFailure.safety)}`] : []), status].join("\n");
         }
         return ["[codex-im-gateway] 当前 Codex session 处于系统错误状态（systemError），这条新消息未提交；绑定已保留。",
-          ...(error.lastTurnFailure ? [`上一轮失败原因：${codexFailureSummary(error.lastTurnFailure.code)}`] : []),
+          ...(error.lastTurnFailure ? [`上一轮失败原因：${codexFailureSummary(error.lastTurnFailure.code, error.lastTurnFailure.safety)}`] : []),
           "请先在 Codex App 原会话中查看并处理错误，恢复可用后再发送新消息。Gateway 未自动恢复任务、重试或换后端重发。"].join("\n");
     }
   }
