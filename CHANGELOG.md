@@ -2,6 +2,10 @@
 
 All notable changes to Agent Bridge are documented in this file.
 
+## [0.7.10] - 2026-12-28
+
+- Fixed stale Codex subscriptions after an archive and restore or an idle unload. The next message resumes the bound thread with its original permissions. Unconfirmed submissions are never replayed.
+
 ## [0.7.9] - 2026-12-25
 
 - Keep a rejected Codex turn separate from a connection failure. An idle session no longer produces a recovery notice for that rejection.

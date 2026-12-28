@@ -1,5 +1,7 @@
 # 功能契约对应的实现边界（本轮复核记录）
 
+NATIVE-02.11 由 AppServerCodexRunner 处理。handleNotification 和生命周期 RPC 回执撤销过期订阅，inspectThread 与 runNativeTurn 防止漏收通知，resumeThread 继承原生权限。PeerInteractionService 检查订阅健康，Gateway 的绑定和消息回执不因订阅失效而改写。[双客户端复现及回归](../audits/2026-12-28-session-resume.md)
+
 群内个人会话横跨渠道身份、转发日志、状态存储、设备授权与任务卡投递。[模块和测试入口](member-sessions.md)
 
 原生配置与设备自助登记增量：IDE-08.4、PEER-01.4，见[本次四层检查及命名用例](../audits/2026-11-04-native-config-enrollment/README.md)。旧汇总数字是对应历史检查点，不能代替增量证据。

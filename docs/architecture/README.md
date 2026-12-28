@@ -1,5 +1,7 @@
 # 架构、功能与模块说明入口
 
+[归档恢复与空闲卸载](modules/native-protocol.md#native-0211-归档恢复及空闲卸载) 说明原群绑定、原生加载和连接订阅的区别，见[双客户端复现及四层检查](../audits/2026-12-28-session-resume.md)。
+
 [Codex 安全说明和建议接续](safety-recourse.md)涵盖原生通知、拒绝与运行故障的区分、选择和分支边界。验证见[四层核对记录](../audits/2026-12-25-safety-recourse.md)。
 
 2026-11-12 后续 Q121～Q123 提前失效及进展恢复问题见[四层检查](../audits/2026-11-12-follow-receipt-repair.md)：异步问题挂起/撤回分开，完整来源校正独立于旧输入回执，新增 INT-02.6、DEL-08.13；不提升旧 partial 或把摘要当完整依据。

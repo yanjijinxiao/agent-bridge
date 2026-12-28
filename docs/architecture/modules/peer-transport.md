@@ -1,5 +1,7 @@
 # Connector 模块与接口契约
 
+NATIVE-02.11 执行侧依照原生加载状态校验订阅。旧订阅失效后，交互监听沿用现有的就绪检查和重订阅流程。普通消息不依赖监听器先完成重连。保持同一设备和线程，禁止 Connector 将 `turn/start` 错误当成自动重投的依据。详见[原生连接](native-protocol.md#native-0211-归档恢复及空闲卸载)。
+
 部署可将受管执行主机限定为首次对话专用。Gateway 核对持久化的创建编号和后续活跃绑定，约束设备目录、文件与 IDE 权限。相同原生 Connector RPC 也承载既有已授权设备。[执行入口与权限](../member-sessions.md)
 
 本模块是 Gateway 的唯一执行入口，同机也通过 Connector。Codex 设备复用原生适配器；源码中的 Herdr 使用同一设备授权和传输下的独立运行端口，不伪装原生 thread/turn。机器人、角色、共享、文件与展示继续共用，Connector 不运行第二套 agent 调度器。配置与操作见[功能说明](../../gateway-peers.md)，共享见[共享说明](../../peer-sharing.md)，Herdr 边界见[运行模块](agent-runtime.md)。

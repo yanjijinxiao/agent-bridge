@@ -1216,6 +1216,93 @@
             "report": "docs/audits/2026-11-25-input-follow-review.md",
             "scope": "复核显式介入回执、普通写入守卫及证据脚本的差异；用例各自的边界和原有环境限制见 verifiedBoundary 和 testGap。"
           }
+        },
+        {
+          "id": "NATIVE-02.11",
+          "status": "verified",
+          "scenario": "归档恢复与空闲卸载使订阅失效。原绑定下的新消息经原主机冷恢复后只提交一次，丢失通知、写前撤权和未知回执均不触发重复提交。",
+          "tests": [
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: cached capacity recovery keeps its dedicated admission check"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: scoped invalidation and fresh observer after thread/archived"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: scoped invalidation and fresh observer after thread/closed"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: scoped invalidation and fresh observer after thread/deleted"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: scoped invalidation and fresh observer after thread/unarchived"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: scoped invalidation and fresh observer after thread/status/changed"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: cached continuation, unload at read 0"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: cached continuation, unload at read 1"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: cached continuation, unload at read 2"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: archive stays archived and no input is replayed"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: close during final authorization stops before submission"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: lifecycle acknowledgement without broadcast archiveThread"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: lifecycle acknowledgement without broadcast unarchiveThread"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: lifecycle acknowledgement without broadcast deleteThread"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: binding revoked during permission restore stops before resume"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: real second client archives and restores a subscribed session daemon-proxy"
+            },
+            {
+              "file": "test/subscription-lifecycle.test.ts",
+              "name": "NATIVE-02.11: real second client archives and restores a subscribed session remote-daemon"
+            }
+          ],
+          "implementation": [
+            {
+              "file": "src/codex/app-server-runner.ts",
+              "sha256": "e79e1f131f785c4708173b28b9fae8875f5ef5f077dbf409ebba353699209dc7"
+            }
+          ],
+          "verifiedBoundary": "Codex 0.177.4 两个客户端共用隔离核心，本地及远程传输模式使用本机模拟模型。非真实钉钉投递测试。",
+          "implementationRecheck": {
+            "date": "2026-12-28",
+            "report": "docs/audits/2026-12-28-session-resume.md",
+            "scope": "监听就绪、设备生命周期、恢复与写前检查。"
+          }
         }
       ]
     },
@@ -10239,8 +10326,14 @@
             }
           ],
           "implementation": [
-            {"file": "src/server/system-error-recovery.ts", "sha256": "e95d6da9d43faa96c1806511ec08a15aa438ef2ca98a301d263b6741f9148754"},
-            {"file": "src/server/thread-event-hub.ts", "sha256": "b8fa06f269c8ad6778658d919f20c46a894178731ef044f4f14e6d3b85dea1bc"}
+            {
+              "file": "src/server/system-error-recovery.ts",
+              "sha256": "e95d6da9d43faa96c1806511ec08a15aa438ef2ca98a301d263b6741f9148754"
+            },
+            {
+              "file": "src/server/thread-event-hub.ts",
+              "sha256": "b8fa06f269c8ad6778658d919f20c46a894178731ef044f4f14e6d3b85dea1bc"
+            }
           ],
           "verifiedBoundary": "真实协调器、订阅与落盘重启，原生接口和渠道回执使用替身。"
         },
@@ -10359,7 +10452,7 @@
             },
             {
               "file": "src/codex/app-server-runner.ts",
-              "sha256": "bff82e57ae68947d065b6dfda05dbca97af8c4a57b868691c3127cbe3790fada"
+              "sha256": "e79e1f131f785c4708173b28b9fae8875f5ef5f077dbf409ebba353699209dc7"
             }
           ],
           "verifiedBoundary": "测试合成通知、角色和主题校验、异常元数据、过期、断连、重启及真实 Connector socket 两种授权范围。"
@@ -10425,7 +10518,7 @@
           "implementation": [
             {
               "file": "src/codex/app-server-runner.ts",
-              "sha256": "bff82e57ae68947d065b6dfda05dbca97af8c4a57b868691c3127cbe3790fada"
+              "sha256": "e79e1f131f785c4708173b28b9fae8875f5ef5f077dbf409ebba353699209dc7"
             },
             {
               "file": "src/codex/safety-recourse.ts",

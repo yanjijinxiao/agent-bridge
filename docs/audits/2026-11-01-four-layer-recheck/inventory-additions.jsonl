@@ -462,3 +462,4 @@
 {"path":"src/codex/safety-recourse.ts","module":"src/codex","sha256":"22da3d8aed40e9a05043a6e3582a08f292bc6aa65da9ba433b88de063d350724","lines":163,"kind":"source","addedAfterBaseline":true}
 {"path":"test/safety-recourse.test.ts","module":"test","sha256":"214771dbc6829f8274ec503e865f5d29e16bd6f8381e22174feaf1351e0ac89e","lines":281,"kind":"source","addedAfterBaseline":true}
 {"path":"test/safety-recourse-native.test.ts","module":"test","sha256":"d15413e342872e57934deddf6cfb818cc0b48ca985e6d7262a86e593a94a7f8a","lines":47,"kind":"source","addedAfterBaseline":true}
+{"path":"test/subscription-lifecycle.test.ts","module":"test","sha256":"0b2c71e139bd2b1577fab754c8caf1f19d0e84659e9a8bd138410a433277686e","lines":147,"kind":"source","addedAfterBaseline":true}

@@ -338,13 +338,8 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       : undefined;
     let threadResponse: Record<string, unknown>;
     try {
-      // A missing start receipt can leave this client's subscription alive.
-      // Read our subscription instead of acquiring the same writer twice.
-      const alreadySubscribed = Boolean(input.threadId && !input.nativeSettings && this.subscribedThreads.has(input.threadId));
       const params = compactObject({
-          ...(alreadySubscribed ? { includeTurns: false } : {}),
-          ...(input.threadId && !alreadySubscribed ? { excludeTurns: true } : {}),
-          ...(input.threadId ? { threadId: input.threadId } : {}),
+          ...(input.threadId ? { threadId: input.threadId, excludeTurns: true } : {}),
           ...(!input.threadId ? { ephemeral: input.ephemeral } : {}),
           ...(input.nativeSettings ? { ...input.nativeSettings,
             runtimeWorkspaceRoots: [...input.nativeSettings.runtimeWorkspaceRoots] } : {}),
@@ -358,9 +353,27 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
           ...(!input.threadId && input.projectBinding === "none" ? { projectId: null } : {}),
           ...(!input.threadId && input.dynamicTools ? { dynamicTools: input.dynamicTools } : {})
         });
-      threadResponse = await (input.threadId && !alreadySubscribed
-        ? this.resumeThread(params, undefined, input.assertCurrent)
-        : guardNativeWrite(input.assertCurrent, () => this.request(alreadySubscribed ? "thread/read" : "thread/start", params))) as Record<string, unknown>;
+      if (!input.threadId) {
+        threadResponse = await guardNativeWrite(input.assertCurrent, () => this.request("thread/start", params)) as Record<string, unknown>;
+      } else {
+        // A lost start receipt can leave the writer attached. Reuse it only
+        // while the same native load is still present. A second client can
+        // archive/unload between preflight and this read, even without notice.
+        const id = input.threadId;
+        let attached: Record<string, unknown> | undefined;
+        if (!input.nativeSettings && this.subscribedThreads.has(id)) {
+          const response = await guardNativeWrite(input.assertCurrent, () =>
+            this.request("thread/read", { threadId: id, includeTurns: false })) as Record<string, unknown>;
+          const thread = nativeThread(response, id);
+          const state = parseThreadState(thread, persistenceFromThread(thread));
+          this.invalidateUnloadedSubscription(state);
+          // Capacity recovery has its own exact failed-turn check, including
+          // systemError. Do not turn that authorized path into an ordinary run.
+          if (!resume || state.persistence !== "active") assertCodexThreadRunnable(state);
+          if (this.subscribedThreads.has(id)) attached = response;
+        }
+        threadResponse = attached ?? await this.resumeThread(params, undefined, input.assertCurrent) as Record<string, unknown>;
+      }
     } catch (error) {
       if (input.threadId) throw normalizeThreadOperationError(error, input.threadId);
       throw error;
@@ -483,7 +496,12 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
           const text = this.safety.take(threadId, input.safetyChoiceId, target.latest, target.state.projectId);
           Object.assign(turnParams, { input: [{ type: "text", text, text_elements: [] }], turnTrigger: "safety_recourse_follow_up" });
         }
-        turnResponse = await guardNativeWrite(input.assertCurrent, () => this.request("turn/start", turnParams)) as Record<string, unknown>;
+        turnResponse = await guardNativeWrite(input.assertCurrent, () => {
+          // A lifecycle event may arrive during the async source check.
+          // Only this pre-write failure proves we didn't send the prompt.
+          if (!this.subscribedThreads.has(threadId)) throw new CodexCommunicationError("preflight", "thread/resume", threadId);
+          return this.request("turn/start", turnParams);
+        }) as Record<string, unknown>;
       }
     } catch (error) {
       if (isCodexCommunicationFailure(error) && !(error instanceof CodexCommunicationError && error.submission === "not-submitted")) this.unconfirmedStarts.add(threadId);
@@ -598,6 +616,14 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     finally { if (this.retiringTransport === stopped) this.retiringTransport = undefined; }
   }
 
+  /** A subscription belongs to one loaded thread, not its persistent ID.
+   * Keep the observer and all accepted/uncertain receipts. The observer's
+   * readiness check will now require a fresh attach to the same core. */
+  private invalidateUnloadedSubscription(state: CodexThreadState): void {
+    if (state.runtimeStatus === "notLoaded" || state.persistence === "archived" || state.persistence === "missing")
+      this.subscribedThreads.delete(state.threadId);
+  }
+
   async inspectThread(threadId: string, observation?: { includeTurns: false; timeoutMs: number }): Promise<CodexThreadState> {
     // Read membership when the response arrives, not before an IPC wait that
     // can overlap moving the chat out of its project.
@@ -631,6 +657,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
         state.runtimeStatus = "active";
         state.recovery = this.turnRecoveries.get(turnKey(threadId, activeTurnId)) ?? state.recovery;
       }
+      this.invalidateUnloadedSubscription(state);
       this.threadStates.set(threadId, state);
       return state;
     } catch (error) {
@@ -639,12 +666,14 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       const archived = lookups[0].status === "fulfilled" ? lookups[0].value : undefined;
       if (archived) {
         const state = membership(parseThreadState(archived, "archived"));
+        this.invalidateUnloadedSubscription(state);
         this.threadStates.set(threadId, state);
         return state;
       }
       const active = lookups[1].status === "fulfilled" ? lookups[1].value : undefined;
       if (active) {
         const state = membership(parseThreadState(active, persistenceFromThread(active)));
+        this.invalidateUnloadedSubscription(state);
         this.threadStates.set(threadId, state);
         return state;
       }
@@ -652,6 +681,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       const unavailable = lookups.find(result => result.status === "rejected");
       if (unavailable?.status === "rejected") throw unavailable.reason;
       if (isMissingOrArchivedThreadError(error)) {
+        this.subscribedThreads.delete(threadId);
         const state: CodexThreadState = {
           threadId,
           persistence: "missing",
@@ -841,6 +871,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     await this.ensureConnected();
     try {
       await guardNativeWrite(assertCurrent, () => this.request("thread/archive", { threadId }));
+      this.subscribedThreads.delete(threadId);
       this.threadStates.set(threadId, {
         threadId,
         persistence: "archived",
@@ -856,6 +887,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     await this.ensureConnected();
     try {
       const response = await guardNativeWrite(assertCurrent, () => this.request("thread/unarchive", { threadId })) as Record<string, unknown>;
+      this.subscribedThreads.delete(threadId);
       const thread = response.thread === undefined ? undefined : nativeThread(response, threadId);
       const state = thread ? this.sessionMembership()(parseThreadState(thread, "active")) : await this.inspectThread(threadId);
       this.threadStates.set(threadId, state);
@@ -869,6 +901,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     await this.ensureConnected();
     try {
       await guardNativeWrite(assertCurrent, () => this.request("thread/delete", { threadId }));
+      this.subscribedThreads.delete(threadId);
       this.threadStates.set(threadId, {
         threadId,
         persistence: "missing",
@@ -2310,10 +2343,12 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
       const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
       if (threadId) {
         const previous = this.threadStates.get(threadId);
+        const runtime = parseRuntimeStatus(params.status);
+        if (runtime.runtimeStatus === "notLoaded") this.subscribedThreads.delete(threadId);
         this.threadStates.set(threadId, {
           threadId,
           persistence: previous?.persistence ?? "active",
-          ...parseRuntimeStatus(params.status),
+          ...runtime,
           ...(previous?.latestTurnStatus ? { latestTurnStatus: previous.latestTurnStatus } : {}),
           ...(previous?.activeTurnId ? { activeTurnId: previous.activeTurnId } : {}),
           ...(previous?.recovery ? { recovery: previous.recovery } : {}),
@@ -2330,6 +2365,7 @@ export class AppServerCodexRunner implements CodexAppServerBackend {
     if (["thread/archived", "thread/unarchived", "thread/deleted", "thread/closed"].includes(method)) {
       const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
       if (threadId) {
+        this.subscribedThreads.delete(threadId);
         const previous = this.threadStates.get(threadId);
         const persistence: CodexThreadPersistence = method === "thread/archived"
           ? "archived"
